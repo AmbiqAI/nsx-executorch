@@ -174,8 +174,10 @@ nsx_executorch_link_helia_aot_modules(app
   portable list given with `-D` is added to the union, and an option already
   ON stays ON.
 - A model that needs `cortex_m_ns::` operators or heliaAOT needs the ns
-  provider: the function selects `NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns` when
-  none is set, and fails, naming the sidecar, when another one is. It also
+  provider: the function selects `NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns`, in
+  the cache too, when nobody chose a provider (nsx-executorch's default `arm`
+  is not a choice, so a model re-exported to need ns switches it), and fails,
+  naming the sidecar, when someone chose another one. It also
   raises `NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS` when the models call more
   modules than the registry holds.
 - Several sidecars configure what all of them need, so firmware can swap
