@@ -240,11 +240,17 @@ outside the list fails at `Method::load` with a missing-operator error.
 For firmware that loads arbitrary or swappable models, leave the lists empty:
 that registers every operator, as without this option. For a fixed set of
 models, join their sidecar lists instead (the sidecar functions do this; with
-them, `NSX_EXECUTORCH_REGISTER_ALL_OPS=ON` registers everything). A list set by
-hand is a CMake cache value, so it persists in a build directory; to return to
-registering everything, configure with an empty value
-(`-DNSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST= -DNSX_EXECUTORCH_NS_SELECT_OPS_LIST=`)
-or use a fresh build directory.
+them, `NSX_EXECUTORCH_REGISTER_ALL_OPS=ON` registers everything). To return to
+registering everything:
+
+- with lists set in the app's CMakeLists, as in the example above, configure
+  with `-DAPP_REGISTER_ALL_OPS=ON` (or remove the lists). The example sets them
+  on every configure, so neither an empty `-D` value nor a fresh build
+  directory undoes it;
+- with lists given only on the command line (`-D...=a,b`), which are cache
+  values that persist in the build directory, configure with empty values
+  (`-DNSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST= -DNSX_EXECUTORCH_NS_SELECT_OPS_LIST=`)
+  or use a fresh build directory.
 
 Measured on an Apollo510 EVB with an MLPerf Tiny KWS DS-CNN, registering
 only the model's 7 operators: `.text` 224,564 to 188,604 bytes (-35.1 KiB,
