@@ -34,34 +34,6 @@ from .quantizer_ns import NsCortexMQuantizer
 if TYPE_CHECKING:
     from .helia_aot import HeliaAotOptions
 
-# Aten ops that the NS flow tries to accelerate. Anything from this set left
-# in the final graph fell back to the portable path (a qualifier failed) and
-# must be provided via NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST.
-_NS_CANDIDATE_ATEN_OPS = {
-    "aten::sub.out",
-    "aten::hardswish.out",
-    "aten::mean.out",
-    "aten::relu.out",
-    "aten::hardtanh.out",
-    "aten::clamp.out",
-    "aten::leaky_relu.out",
-}
-
-_EDGE_TO_PORTABLE = {
-    "aten::sub.Tensor": "aten::sub.out",
-    "aten::hardswish.default": "aten::hardswish.out",
-    "aten::hardswish_.default": "aten::hardswish.out",
-    "aten::mean.dim": "aten::mean.out",
-    "aten::relu.default": "aten::relu.out",
-    "aten::relu_.default": "aten::relu.out",
-    "aten::hardtanh.default": "aten::hardtanh.out",
-    "aten::hardtanh_.default": "aten::hardtanh.out",
-    "aten::clamp.default": "aten::clamp.out",
-    "aten::clamp_.default": "aten::clamp.out",
-    "aten::leaky_relu.default": "aten::leaky_relu.out",
-    "aten::leaky_relu_.default": "aten::leaky_relu.out",
-}
-
 
 class MissingKernelError(ValueError):
     """The lowered program calls an operator that no kernel the firmware can register implements."""
@@ -82,8 +54,27 @@ def _portable_kernels() -> "frozenset[str] | None":
     except (FileNotFoundError, ModuleNotFoundError):
         return None
     aten = {f"aten::{name}" for name in re.findall(r"^- op: (\S+)$", text, flags=re.MULTILINE)}
-    # Operators outside aten are listed with their schema and their namespace.
-    return frozenset(aten | set(re.findall(r"^- func: (\w+::[\w.]+)\(", text, flags=re.MULTILINE)))
+    # Others are listed by schema, with their namespace, or without one for an aten operator
+    # (bitwise_left_shift.Tensor_out).
+    schemas = {
+        f"{namespace or 'aten'}::{name}"
+        for namespace, name in re.findall(r"^- func: (?:(\w+)::)?([\w.]+)\(", text, flags=re.MULTILINE)
+    }
+    return frozenset(aten | schemas)
+
+
+def _portable_operators(executorch_program) -> list[str]:
+    """The operators of the serialized program that are not cortex_m::/cortex_m_ns:: kernels or prim ops: the ones
+    the firmware must register from the portable kernels."""
+    from .manifest import classify_operator
+
+    plan = executorch_program._emitter_output.program.execution_plan[0]
+    names = {op.name + (f".{op.overload}" if op.overload else "") for op in plan.operators}
+    return sorted(
+        name
+        for name in names
+        if classify_operator(name) == "portable" and name not in _PRIM_OPS and not name.startswith("executorch_prim::")
+    )
 
 
 def _check_kernels(executorch_program) -> None:
@@ -93,18 +84,7 @@ def _check_kernels(executorch_program) -> None:
     portable = _portable_kernels()
     if portable is None:
         return
-    from .manifest import classify_operator
-
-    plan = executorch_program._emitter_output.program.execution_plan[0]
-    names = {op.name + (f".{op.overload}" if op.overload else "") for op in plan.operators}
-    missing = sorted(
-        name
-        for name in names
-        if classify_operator(name) == "portable"
-        and name not in portable
-        and name not in _PRIM_OPS
-        and not name.startswith("executorch_prim::")
-    )
+    missing = [name for name in _portable_operators(executorch_program) if name not in portable]
     if missing:
         raise MissingKernelError(
             f"the program calls {', '.join(missing)}, which no ExecuTorch kernel implements, so the firmware "
@@ -119,6 +99,9 @@ def _check_kernels(executorch_program) -> None:
 class ExportResult:
     executorch_program: Any
     edge_ops: dict[str, int]
+    # Every operator the program calls that runs on ExecuTorch's portable kernels: the
+    # ATen operators no Cortex-M pass lowered (an NS qualifier declined them, or the
+    # program is float). Prim ops, which the runtime registers itself, are left out.
     portable_fallback_ops: list[str] = field(default_factory=list)
     # Edge-stage graph module (functional cortex_m/cortex_m_ns ops with
     # Python reference impls); usable for host-side numeric checks. The
@@ -133,8 +116,8 @@ class ExportResult:
 
     @property
     def portable_select_ops_list(self) -> str:
-        """Value for the NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST cache option
-        covering the aten fallbacks left in this program."""
+        """Value for the NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST cache option:
+        every portable operator this program calls (the sidecar's list)."""
         return ",".join(sorted(self.portable_fallback_ops))
 
     def write_pte(self, path, sidecar: bool = True) -> None:
@@ -287,8 +270,8 @@ def export(
     program and are rejected for a float one.
 
     Returns an ExportResult with the ExecutorchProgramManager, the edge op
-    histogram and the list of NS-candidate aten ops that stayed on the
-    portable fallback path (with the matching select-ops list value).
+    histogram and the portable operators the program calls (with the
+    matching select-ops list value).
     """
     _check_kernel_provider(kernel_provider)
 
@@ -344,9 +327,7 @@ def _lower_float(exported, kernel_provider) -> ExportResult:
     return ExportResult(
         executorch_program=executorch_program,
         edge_ops=edge_ops,
-        portable_fallback_ops=sorted(
-            {_EDGE_TO_PORTABLE[name] for name in edge_ops if name in _EDGE_TO_PORTABLE}
-        ),
+        portable_fallback_ops=_portable_operators(executorch_program),
         edge_module=edge_module,
         kernel_provider=kernel_provider,
     )
@@ -410,9 +391,6 @@ def _lower_edge(final_export, edge_manager, kernel_provider, target_config, int8
         edge_manager = _lower_with_helia_aot(edge_manager, helia_aot, target_config, source)
 
     edge_ops = _count_edge_ops(edge_manager.exported_program())
-    fallbacks = sorted(
-        {_EDGE_TO_PORTABLE[name] for name in edge_ops if name in _EDGE_TO_PORTABLE}
-    )
     edge_module = edge_manager.exported_program().module()
 
     executorch_program = edge_manager.to_executorch()
@@ -420,7 +398,7 @@ def _lower_edge(final_export, edge_manager, kernel_provider, target_config, int8
     return ExportResult(
         executorch_program=executorch_program,
         edge_ops=edge_ops,
-        portable_fallback_ops=fallbacks,
+        portable_fallback_ops=_portable_operators(executorch_program),
         edge_module=edge_module,
         kernel_provider=kernel_provider,
         io_qparams=io_qparams,
