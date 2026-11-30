@@ -62,17 +62,18 @@ endfunction()
 
 # nsx_executorch_default_provider()
 #
-# nsx-executorch's default CMSIS-NN provider, arm, as a cache entry. When the
-# build had no provider, the default is marked as nsx-executorch's own choice,
-# which nsx_executorch_configure_from_sidecars() may change.
+# The CMSIS-NN provider as a cache entry whose default is auto: nobody chose
+# one. nsx_executorch_configure_from_sidecars() turns auto into ns when a model
+# needs it; here what is still auto becomes arm, for the rest of nsx-executorch.
+# A provider someone chose (-D, the cache editor, a variable in the app) is arm
+# or ns and is never switched.
 macro(nsx_executorch_default_provider)
-  if(NOT DEFINED NSX_EXECUTORCH_CMSIS_NN_PROVIDER)
-    set(_NSX_EXECUTORCH_CMSIS_NN_PROVIDER_AUTO arm CACHE INTERNAL
-        "The CMSIS-NN provider nsx-executorch chose, not the user")
+  set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER "auto" CACHE STRING
+      "CMSIS-NN provider consumed by stock ExecuTorch: arm or ns; auto lets the PTE sidecars choose, arm otherwise")
+  set_property(CACHE NSX_EXECUTORCH_CMSIS_NN_PROVIDER PROPERTY STRINGS auto arm ns)
+  if(NSX_EXECUTORCH_CMSIS_NN_PROVIDER STREQUAL "auto")
+    set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER arm)
   endif()
-  set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER "arm" CACHE STRING
-      "CMSIS-NN provider consumed by stock ExecuTorch: arm or ns")
-  set_property(CACHE NSX_EXECUTORCH_CMSIS_NN_PROVIDER PROPERTY STRINGS arm ns)
 endmacro()
 
 # nsx_executorch_configure_from_sidecars(<sidecar.pte.json>...)
@@ -88,10 +89,9 @@ endmacro()
 #                                            nsx_executorch_link_helia_aot_modules()
 #   NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS      raised to the number of modules when
 #                                            there are more than it allows
-#   NSX_EXECUTORCH_CMSIS_NN_PROVIDER         ns, when nobody chose a provider and a
-#                                            model needs cortex_m_ns:: operators or
-#                                            heliaAOT; also in the cache, so the next
-#                                            configure keeps it
+#   NSX_EXECUTORCH_CMSIS_NN_PROVIDER         ns, when nobody chose a provider (unset
+#                                            or auto) and a model needs cortex_m_ns::
+#                                            operators or heliaAOT
 #
 # A portable list given in the cache (-D...=a,b) is added to the sidecars'
 # union, so a build can register extra fallbacks. Options are only ever
@@ -101,8 +101,8 @@ endmacro()
 # A model that needs cortex_m_ns:: operators or heliaAOT needs the ns provider:
 # a provider someone chose (-D, the cache editor, a variable in the app) that
 # is something else fails here, naming the sidecar. nsx-executorch's own
-# default (nsx_executorch_default_provider()) is not a choice: a model that
-# needs ns switches it, on a re-export as on the first configure.
+# default, auto (nsx_executorch_default_provider()), is not a choice: a model
+# that needs ns selects it, on a re-export as on the first configure.
 #
 # When the PTE ("<model>.pte" for "<model>.pte.json") is next to the sidecar,
 # its SHA-256 must match the one the sidecar records, so a stale sidecar fails
@@ -213,24 +213,8 @@ function(nsx_executorch_configure_from_sidecars)
   endforeach()
 
   if(_needs_ns_provider)
-    set(_automatic FALSE)
-    if(NOT DEFINED NSX_EXECUTORCH_CMSIS_NN_PROVIDER)
-      set(_automatic TRUE)
-    elseif(DEFINED CACHE{_NSX_EXECUTORCH_CMSIS_NN_PROVIDER_AUTO} AND
-           "${NSX_EXECUTORCH_CMSIS_NN_PROVIDER}" STREQUAL "$CACHE{_NSX_EXECUTORCH_CMSIS_NN_PROVIDER_AUTO}")
-      # The provider nsx-executorch or an earlier configure chose, which nobody has changed since.
-      set(_automatic TRUE)
-    endif()
-    if(_automatic)
+    if(NOT DEFINED NSX_EXECUTORCH_CMSIS_NN_PROVIDER OR NSX_EXECUTORCH_CMSIS_NN_PROVIDER STREQUAL "auto")
       set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER ns PARENT_SCOPE)
-      if(NOT CMAKE_SCRIPT_MODE_FILE)
-        # nsx-executorch's CMakeLists defaults the cache to arm; on the next configure that would read as a
-        # choice. Keep ns in the cache, marked as chosen here.
-        set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER ns CACHE STRING
-            "CMSIS-NN provider consumed by stock ExecuTorch: arm or ns" FORCE)
-        set(_NSX_EXECUTORCH_CMSIS_NN_PROVIDER_AUTO ns CACHE INTERNAL
-            "The CMSIS-NN provider nsx-executorch chose, not the user")
-      endif()
     elseif(NOT NSX_EXECUTORCH_CMSIS_NN_PROVIDER STREQUAL "ns")
       message(FATAL_ERROR
         "nsx-executorch: ${_needs_ns_provider} needs cortex_m_ns:: operators or heliaAOT, "
