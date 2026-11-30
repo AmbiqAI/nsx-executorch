@@ -227,6 +227,17 @@ def test_cli_test_case_on_a_pte_is_a_note(mixed_pt2, tmp_path, capsys):
     assert not list((tmp_path / "out").glob("*_golden.npz"))
 
 
+@pytest.mark.parametrize("mode", [("--helia-aot", "off"), ("--provider", "arm")])
+def test_cli_heliaaot_options_without_heliaaot_are_a_note(covered_pt2, tmp_path, capsys, mode):
+    # Off by request, or auto falling back (the arm provider): the PTE is written, and the heliaAOT-only options say
+    # they went unused instead of being dropped silently.
+    assert _compile(covered_pt2, tmp_path, *mode, "--test-case", "--name", "net", "--debug-program") == 0
+    err = capsys.readouterr().err
+    assert "--test-case, --name, --platform, --debug-program only apply(ies) to heliaAOT" in err
+    assert (tmp_path / "out" / "model.pte").is_file()
+    assert not list((tmp_path / "out").glob("*_golden.npz"))
+
+
 def _fail_module_build(monkeypatch):
     """Make heliaAOT refuse to generate any module (the whole model as one, or a delegate's partition)."""
     from helia_aot.errors import InvalidConfigError
