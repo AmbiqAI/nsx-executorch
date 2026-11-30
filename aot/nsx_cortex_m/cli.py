@@ -491,7 +491,12 @@ def main(argv: list[str] | None = None) -> int:
         sub.set_defaults(func=func)
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    from .export import MissingKernelError
+
+    try:
+        return args.func(args)
+    except MissingKernelError as exc:
+        raise SystemExit(f"{getattr(args, 'model', '')}: {exc}") from None
 
 
 if __name__ == "__main__":
