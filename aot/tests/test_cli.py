@@ -231,3 +231,39 @@ def test_export_without_quantization_refuses_int8_options():
 
     with pytest.raises(ValueError, match="int8_io: only for an int8 program"):
         export(ConvReluModel().eval(), _example(), kernel_provider="ns", quantize_model=False, int8_io=True)
+
+
+# A program that calls an operator no kernel implements is refused at export, not left to fail on the target.
+
+
+class HardSigmoid(torch.nn.Module):
+    """A standalone hardsigmoid: the Cortex-M passes lower it only after a convolution, linear or max pool."""
+
+    def forward(self, x):
+        return torch.nn.functional.hardsigmoid(x)
+
+
+@pytest.mark.parametrize("provider", ["arm", "ns"])
+def test_export_refuses_an_operator_no_kernel_implements(provider):
+    from nsx_cortex_m import MissingKernelError, export
+
+    with pytest.raises(MissingKernelError, match=r"aten::hardsigmoid\.out"):
+        export(HardSigmoid().eval(), _example(), kernel_provider=provider)
+
+
+def test_compile_names_the_operator_no_kernel_implements(tmp_path):
+    torch.manual_seed(0)
+    path = tmp_path / "hardsigmoid.pt2"
+    torch.export.save(torch.export.export(HardSigmoid().eval(), _example(), strict=True), path)
+    with pytest.raises(SystemExit, match=r"aten::hardsigmoid\.out"):
+        _compile(path, tmp_path / "x.pte", "--helia-aot", "off")
+    assert not (tmp_path / "x.pte").exists()
+
+
+def test_the_same_model_unquantized_has_kernels_for_every_operator(tmp_path):
+    torch.manual_seed(0)
+    path = tmp_path / "hardsigmoid.pt2"
+    torch.export.save(torch.export.export(HardSigmoid().eval(), _example(), strict=True), path)
+    out = tmp_path / "float.pte"
+    assert _compile(path, out, "--no-quantize") == 0
+    assert set(load_sidecar(out)["operators"]["portable"]) <= _portable_kernels()

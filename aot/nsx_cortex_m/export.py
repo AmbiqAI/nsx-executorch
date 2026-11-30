@@ -14,6 +14,8 @@
 # NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns and NSX_EXECUTORCH_ENABLE_NS_OPS=ON;
 # it fails fast at Method load on provider=arm builds.
 
+import functools
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
@@ -59,6 +61,58 @@ _EDGE_TO_PORTABLE = {
     "aten::leaky_relu.default": "aten::leaky_relu.out",
     "aten::leaky_relu_.default": "aten::leaky_relu.out",
 }
+
+
+class MissingKernelError(ValueError):
+    """The lowered program calls an operator that no kernel the firmware can register implements."""
+
+
+# Operators the runtime registers itself (kernels/prim_ops/register_prim_ops.cpp), beside executorch_prim::*.
+_PRIM_OPS = frozenset({"aten::sym_size.int", "aten::sym_numel", "aten::_local_scalar_dense"})
+
+
+@functools.lru_cache(maxsize=1)
+def _portable_kernels() -> "frozenset[str] | None":
+    """The operators ExecuTorch's portable kernel library implements, from its functions.yaml; None when the
+    installed ExecuTorch does not ship it."""
+    from importlib.resources import files
+
+    try:
+        text = (files("executorch") / "kernels" / "portable" / "functions.yaml").read_text()
+    except (FileNotFoundError, ModuleNotFoundError):
+        return None
+    aten = {f"aten::{name}" for name in re.findall(r"^- op: (\S+)$", text, flags=re.MULTILINE)}
+    # Operators outside aten are listed with their schema and their namespace.
+    return frozenset(aten | set(re.findall(r"^- func: (\w+::[\w.]+)\(", text, flags=re.MULTILINE)))
+
+
+def _check_kernels(executorch_program) -> None:
+    """Refuse a program that calls an operator with no kernel: the firmware could not register it, and the PTE
+    would fail at configure (an unknown select-ops entry) or at Method load. cortex_m:: and cortex_m_ns::
+    operators are the CMSIS-NN kernels'; everything else must be a portable kernel or a prim op."""
+    portable = _portable_kernels()
+    if portable is None:
+        return
+    from .manifest import classify_operator
+
+    plan = executorch_program._emitter_output.program.execution_plan[0]
+    names = {op.name + (f".{op.overload}" if op.overload else "") for op in plan.operators}
+    missing = sorted(
+        name
+        for name in names
+        if classify_operator(name) == "portable"
+        and name not in portable
+        and name not in _PRIM_OPS
+        and not name.startswith("executorch_prim::")
+    )
+    if missing:
+        raise MissingKernelError(
+            f"the program calls {', '.join(missing)}, which no ExecuTorch kernel implements, so the firmware "
+            "could not run it. The Cortex-M passes lower an int8 hardsigmoid only right after a convolution, "
+            "linear or max pool, and the arm provider lowers hardswish the same way; anywhere else it stays a "
+            "float operator. Move the activation after such a layer, or lower the model unquantized "
+            "(quantize_model=False / --no-quantize), which decomposes it into operators that have kernels."
+        )
 
 
 @dataclass
@@ -285,8 +339,10 @@ def _lower_float(exported, kernel_provider) -> ExportResult:
     edge_manager = to_edge(exported, compile_config=EdgeCompileConfig())
     edge_ops = _count_edge_ops(edge_manager.exported_program())
     edge_module = edge_manager.exported_program().module()
+    executorch_program = edge_manager.to_executorch()
+    _check_kernels(executorch_program)
     return ExportResult(
-        executorch_program=edge_manager.to_executorch(),
+        executorch_program=executorch_program,
         edge_ops=edge_ops,
         portable_fallback_ops=sorted(
             {_EDGE_TO_PORTABLE[name] for name in edge_ops if name in _EDGE_TO_PORTABLE}
@@ -360,6 +416,7 @@ def _lower_edge(final_export, edge_manager, kernel_provider, target_config, int8
     edge_module = edge_manager.exported_program().module()
 
     executorch_program = edge_manager.to_executorch()
+    _check_kernels(executorch_program)
     return ExportResult(
         executorch_program=executorch_program,
         edge_ops=edge_ops,

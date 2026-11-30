@@ -180,6 +180,12 @@ automatically, so a profiling config reduces to the model path, this
 checkout's path, and a board. The compile step also prints a lowering
 report that flags any `[PORTABLE]` fallback loudly: a portable op runs on
 the standard float kernels and typically dominates per-op cost on target.
+Export refuses (`MissingKernelError`) a program that calls an operator no
+kernel implements: not a `cortex_m`/`cortex_m_ns` kernel, a portable kernel
+or a prim op. That PTE would otherwise fail at firmware configure or at
+Method load. An int8 `hardsigmoid` the Cortex-M passes cannot fold into a
+preceding convolution, linear or max pool is such an operator, as is a
+standalone `hardswish` with the arm provider.
 
 Memory *placement* is intentionally not in the sidecar: sizes are export
 facts, but which RAM region each caller-owned arena lives in is a
