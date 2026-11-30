@@ -252,6 +252,24 @@ def _compile_with_helia_aot(args, quantized, example, mode: str, output: Path) -
     return 0
 
 
+def _note_unused_helia_aot_options(args: argparse.Namespace) -> None:
+    """Say which heliaAOT options a build without heliaAOT (--helia-aot off, or auto falling back) ignores."""
+    unused = [
+        flag
+        for flag, given in (
+            ("--test-case", args.test_case is not None),
+            ("--name", args.name is not None),
+            ("--platform", args.platform is not None),
+            ("--helia-aot-dir", args.helia_aot_dir is not None),
+            ("--debug-program", args.debug_program),
+        )
+        if given
+    ]
+    if unused:
+        print(f"note: {', '.join(unused)} only apply(ies) to heliaAOT, which this build does not use.",
+              file=sys.stderr)
+
+
 def _cmd_compile(args: argparse.Namespace) -> int:
     from . import export, is_pt2e_quantized, quantize
 
@@ -275,6 +293,7 @@ def _cmd_compile(args: argparse.Namespace) -> int:
         code = _compile_with_helia_aot(args, exported, example, mode, output)
         if code is not None:
             return code
+    _note_unused_helia_aot_options(args)
     result = export(
         exported,
         example,
