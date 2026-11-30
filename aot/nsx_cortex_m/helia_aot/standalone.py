@@ -218,9 +218,10 @@ def golden_arrays(
     byte. Running the quantized program in PyTorch instead would not do: its float arithmetic rounds a step or
     two differently from the integer kernels.
 
-    Two operators' reference kernels round differently from the kernels on the device, by at most one step: an
-    average pool on an exact tie, and a mean over a channels_last tensor. heliaAOT's default test tolerance of
-    one step covers them.
+    Two operators' reference kernels round differently from the kernels on the device, by one step: an average
+    pool on an exact tie, and a mean over a channels_last tensor. heliaAOT's default test tolerance of one step
+    covers that step when the operator gives a model output; when later operators carry it on, they can widen it,
+    and a correct module can then fail its test.
     """
     from ..export import export
 
@@ -231,8 +232,9 @@ def golden_arrays(
         if tuple(x.shape) != tuple(spec.shape):
             raise ValueError(f"test input {index} has shape {tuple(x.shape)}, but the model's is {spec.shape}")
     reference = export(quantized, test_inputs, kernel_provider="ns").edge_module
-    expected = reference(*test_inputs)
-    expected = expected if isinstance(expected, (tuple, list)) else (expected,)
+    # The reference module rebuilds the model's output structure (a dict, nested tuples); the module's outputs are
+    # its leaves, in order.
+    expected = torch.utils._pytree.tree_leaves(reference(*test_inputs))
     arrays = {f"input_{i}": spec.quantize(x).numpy() for i, (spec, x) in enumerate(zip(inputs, test_inputs))}
     arrays.update({f"output_{i}": spec.quantize(y).numpy() for i, (spec, y) in enumerate(zip(outputs, expected))})
     return arrays

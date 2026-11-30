@@ -740,6 +740,29 @@ def test_the_generated_test_case_passes_on_host(name, tmp_path, ns_cmsis_nn_lib)
     assert _run_test_case(cc, ns_root, ns_lib, compiled.module_dir, module_name, tmp_path) == 0
 
 
+class _DictOutputs(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = torch.nn.Conv2d(4, 4, 1)
+
+    def forward(self, x):
+        y = self.conv(x)
+        return {"conv": y, "nested": (torch.relu(y), torch.nn.functional.hardtanh(y, -1.0, 1.0))}
+
+
+def test_a_model_with_structured_outputs_gets_its_test_case(tmp_path, ns_cmsis_nn_lib):
+    cc, ns_root, ns_lib = ns_cmsis_nn_lib
+    import numpy as np
+
+    torch.manual_seed(0)
+    inputs = (torch.randn(1, 4, 4, 4).to(memory_format=torch.channels_last),)
+    compiled = compile_model(_quantized(_DictOutputs().eval(), inputs), None, _host_options(tmp_path / "modules"),
+                             name="structured", test_inputs=inputs)
+    with np.load(compiled.golden_data) as golden:
+        assert sorted(golden.files) == ["input_0", "output_0", "output_1", "output_2"]
+    assert _run_test_case(cc, ns_root, ns_lib, compiled.module_dir, "structured", tmp_path) == 0
+
+
 def test_the_generated_test_case_fails_on_wrong_expected_outputs(tmp_path, ns_cmsis_nn_lib, monkeypatch):
     from nsx_cortex_m.helia_aot import standalone
 

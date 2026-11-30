@@ -330,9 +330,11 @@ compiled.inputs[0].quantize(x)   # float, logical shape -> int8 bytes in the mod
   to make that data, so it is made here and saved as `build/kws_golden.npz` (`input_N` / `output_N`, int8, in
   the module's layout). The expected outputs come from the model's reference kernels (the quantized program
   lowered without heliaAOT), which the module matches byte for byte; the quantized program run in PyTorch
-  would differ by a step or two. heliaAOT's default tolerance of one step covers the two operators whose
-  reference kernels round differently from the device's (an average pool on a tie, a channels_last mean); set
-  another with `HeliaAotOptions(extra={"test": {"tolerance": 0}})`. A delegate's modules have no test case.
+  would differ by a step or two. Two operators' reference kernels round one step differently from the device's
+  (an average pool on a tie, a channels_last mean). heliaAOT's default tolerance of one step covers that step at
+  a model output, but later operators can widen it, so a correct module can fail its test when one of them
+  feeds other layers; set another tolerance with `HeliaAotOptions(extra={"test": {"tolerance": 2}})`. A
+  delegate's modules have no test case.
 - **What it saves.** On an Apollo510 EVB the KWS DS-CNN as a standalone module took 1,622,688 cycles and
   152,788 bytes of flash (measured with an earlier heliaAOT front end, which named tensors in graph order), against 1,625,907 cycles and 195,776 bytes through the ExecuTorch runtime and the
   delegate (int8 I/O, no `cortex_m` operators registered). The difference is the runtime (about 26 KB), the PTE,
