@@ -30,6 +30,10 @@ int main(int argc, char **argv)
         fseek(f, 0, SEEK_END);
         long n = ftell(f);
         fseek(f, 0, SEEK_SET);
+        if ((size_t)n != m->input_size(i)) {
+            fprintf(stderr, "input %u: %ld bytes, the module holds %u\n", i, n, (unsigned)m->input_size(i));
+            return 75;
+        }
         if (fread(m->input(i), 1, (size_t)n, f) != (size_t)n) return 69;
         fclose(f);
     }
@@ -42,6 +46,10 @@ int main(int argc, char **argv)
         if (!colon) return 72;
         *colon = '\0';
         size_t nbytes = (size_t)strtoul(colon + 1, NULL, 10);
+        if (nbytes != m->output_size(o)) {
+            fprintf(stderr, "output %u: %u bytes, the module holds %u\n", o, (unsigned)nbytes, (unsigned)m->output_size(o));
+            return 76;
+        }
         FILE *f = fopen(spec, "wb");
         if (!f) return 73;
         fwrite(m->output(o), 1, nbytes, f);

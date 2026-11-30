@@ -56,6 +56,14 @@ static void *{name}_et_output(uint32_t index) {{
     return index < {num_outputs}u ? (void *){name}_et_context.outputs[index].data : NULL;
 }}
 
+static size_t {name}_et_input_size(uint32_t index) {{
+    return index < {num_inputs}u ? {name}_et_context.inputs[index].size : 0u;
+}}
+
+static size_t {name}_et_output_size(uint32_t index) {{
+    return index < {num_outputs}u ? {name}_et_context.outputs[index].size : 0u;
+}}
+
 static const nsx_helia_aot_model_t {name}_et_model = {{
     .name = "{name}",
     .num_inputs = {num_inputs}u,
@@ -64,6 +72,8 @@ static const nsx_helia_aot_model_t {name}_et_model = {{
     .run = {name}_et_run,
     .input = {name}_et_input,
     .output = {name}_et_output,
+    .input_size = {name}_et_input_size,
+    .output_size = {name}_et_output_size,
 }};
 
 __attribute__((constructor)) static void {name}_et_register(void) {{

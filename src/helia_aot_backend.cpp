@@ -146,6 +146,19 @@ class HeliaAotBackend final : public BackendInterface {
       ET_LOG(Error, "HeliaAotBackend: %s init failed", name);
       return Error::DelegateInvalidHandle;
     }
+    // execute() copies the contract's byte counts into and out of the module's buffers, so the
+    // contract must be the module's own: a PTE for another build of the module must not overflow them.
+    for (std::uint32_t i = 0; i < num_tensors; ++i) {
+      const bool input = i < num_inputs;
+      const std::uint32_t index = input ? i : i - num_inputs;
+      const std::size_t capacity = input ? model->input_size(index) : model->output_size(index);
+      if (capacity != tensors[i].nbytes) {
+        ET_LOG(Error, "HeliaAotBackend: module %s %s %u holds %u bytes, the PTE expects %u", name,
+               input ? "input" : "output", static_cast<unsigned>(index), static_cast<unsigned>(capacity),
+               static_cast<unsigned>(tensors[i].nbytes));
+        return Error::DelegateInvalidCompatibility;
+      }
+    }
     return handle;
   }
 

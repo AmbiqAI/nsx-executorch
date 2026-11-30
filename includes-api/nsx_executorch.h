@@ -21,6 +21,10 @@ enum class Stage : std::uint8_t {
   kExecute,
   kOutput,
   kProfilingUnavailable,
+  // The PTE could not load, and the heliaAOT module registry turned away modules
+  // that did not fit (NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS): build with a larger
+  // registry. executorch_error is the load error.
+  kHeliaAotRegistryFull,
 };
 
 enum class OperatorKind : std::uint8_t {

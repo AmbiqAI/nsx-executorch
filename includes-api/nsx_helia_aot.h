@@ -15,6 +15,7 @@
 #ifndef NSX_HELIA_AOT_H
 #define NSX_HELIA_AOT_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -39,6 +40,10 @@ typedef struct nsx_helia_aot_model {
     /* Data of model input / output `index` in the module's context; NULL when out of range. */
     void *(*input)(uint32_t index);
     void *(*output)(uint32_t index);
+    /* Bytes of model input / output `index` once init() has run; 0 when out of range.
+     * HeliaAotBackend refuses a PTE whose tensor contract does not match. */
+    size_t (*input_size)(uint32_t index);
+    size_t (*output_size)(uint32_t index);
 } nsx_helia_aot_model_t;
 
 /* 0 on success, -1 when the table is full, -2 for a NULL or unnamed model.

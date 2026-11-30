@@ -263,7 +263,8 @@ provider is rejected, because heliaAOT modules link ns-cmsis-nn). List the gener
 - **One instance per module.** Each module has one static context, so a model cannot run twice concurrently.
 - **Eight modules by default.** The registry holds `NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS` modules (default 8),
   one per delegated partition of every PTE the firmware runs. `helia-torch report` says when a model needs more,
-  and the backend logs how many modules did not fit when a PTE names one it cannot find.
+  and when modules did not fit, `run_once()` fails a PTE that cannot load with the stage
+  `kHeliaAotRegistryFull`, not `kLoadMethod`; `nsx_helia_aot_dropped()` gives the count.
 - **Module names** are at most 63 bytes; a longer `module_prefix` fails the export.
 - **Delegates are int8 in, int8 out.** `export(helia_aot=...)` leaves the float conversions in ExecuTorch;
   lowering a float-boundary program to `HeliaAotBackend` directly is refused.
