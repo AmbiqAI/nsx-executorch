@@ -30,7 +30,6 @@ class MulModel(torch.nn.Module):
 
 arm_cases = {
     "sub": (SubModel(), (ramp_tensor(-4, 4, (4, 8)), ramp_tensor(-2, 2, (4, 8)))),
-    "hardswish": (torch.nn.Hardswish(), (ramp_tensor(-6, 6, (8, 8)),)),
     "relu": (torch.nn.ReLU(), (ramp_tensor(-5, 5, (4, 8)),)),
     "relu6": (torch.nn.ReLU6(), (ramp_tensor(-8, 8, (4, 8)),)),
     "mean": (MeanModel(), (ramp_tensor(-4, 4, (2, 3, 4, 4)),)),
@@ -44,6 +43,16 @@ def test_arm_export_has_no_ns_ops(name):
     result = export(model, inputs, kernel_provider="arm")
     ns_ops = [op for op in result.edge_ops if "cortex_m_ns" in op]
     assert not ns_ops, f"arm export must not contain cortex_m_ns ops, got {ns_ops}"
+
+
+def test_arm_export_refuses_a_standalone_hardswish():
+    """The stock flow lowers an int8 hardswish only after a convolution, linear or max pool; standalone it stays
+    aten::hardswish.out, which no ExecuTorch kernel implements, so export refuses it rather than write a PTE the
+    firmware cannot run. The ns provider lowers it to cortex_m_ns::quantized_hardswish (test_hardswish.py)."""
+    from nsx_cortex_m import MissingKernelError
+
+    with pytest.raises(MissingKernelError, match=r"aten::hardswish\.out"):
+        export(torch.nn.Hardswish(), (ramp_tensor(-6, 6, (8, 8)),), kernel_provider="arm")
 
 
 def test_arm_export_stock_lowering_intact():
