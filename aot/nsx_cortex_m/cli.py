@@ -205,6 +205,19 @@ def _compile_with_helia_aot(args, quantized, example, mode: str, output: Path) -
         )
         if args.int8_io:
             print("note: --int8-io has no effect on a module, whose I/O is always int8.", file=sys.stderr)
+        # A PTE from an earlier build at this output would otherwise stay, still matching its sidecar, and a firmware
+        # build could take it for this model.
+        from .manifest import sidecar_path
+
+        stale = [path for path in (output, sidecar_path(output)) if path.exists()]
+        for path in stale:
+            path.unlink()
+        if stale:
+            print(
+                f"note: removed {' and '.join(str(path) for path in stale)} from an earlier build: this model is "
+                "a module, not a PTE.",
+                file=sys.stderr,
+            )
         return 0
 
     if args.name is not None:

@@ -132,6 +132,15 @@ def test_cli_default_writes_a_module_and_no_pte(covered_pt2, tmp_path, capsys):
     assert "covers the whole model" in capsys.readouterr().out
 
 
+def test_cli_module_removes_the_pte_an_earlier_build_left_at_its_output(covered_pt2, mixed_pt2, tmp_path, capsys):
+    out = tmp_path / "out"
+    assert _compile(mixed_pt2, tmp_path) == 0
+    assert (out / "model.pte").is_file() and (out / "model.pte.json").is_file()
+    assert _compile(covered_pt2, tmp_path) == 0
+    assert not (out / "model.pte").exists() and not (out / "model.pte.json").exists()
+    assert "removed" in capsys.readouterr().err
+
+
 def test_cli_default_delegates_a_mixed_model(mixed_pt2, tmp_path, capsys):
     assert _compile(mixed_pt2, tmp_path) == 0
     manifest = load_sidecar(tmp_path / "out" / "model.pte")
