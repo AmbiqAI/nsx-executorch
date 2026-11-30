@@ -196,6 +196,28 @@ function(case_register_all_arm)
   expect(all_arm.ns_ops "${NSX_EXECUTORCH_ENABLE_NS_OPS}" "")  # cortex_m_ns:: needs the ns provider
 endfunction()
 case_register_all_arm()
+# A cortex_m_ns:: list an earlier configure cached does not switch NS operators on with register-all and arm.
+function(case_register_all_arm_cached_ns)
+  write_sidecar(g2 PTE "g2" CORTEX_M "cortex_m::quantized_add.out")
+  set(NSX_EXECUTORCH_REGISTER_ALL_OPS ON)
+  set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER arm)
+  set(NSX_EXECUTORCH_NS_SELECT_OPS_LIST "cortex_m_ns::quantized_mean.out")
+  nsx_executorch_configure_from_sidecars("${WORK}/g2.pte.json")
+  expect(all_arm_cached.ns_ops "${NSX_EXECUTORCH_ENABLE_NS_OPS}" "")
+  expect(all_arm_cached.ns "${NSX_EXECUTORCH_NS_SELECT_OPS_LIST}" "")
+endfunction()
+case_register_all_arm_cached_ns()
+
+# -- an extra cortex_m_ns:: operator from -D needs the ns provider, as a sidecar's does
+function(case_extra_ns_selects_the_provider)
+  write_sidecar(h PTE "h" CORTEX_M "cortex_m::quantized_add.out")
+  set(NSX_EXECUTORCH_NS_SELECT_OPS_LIST "cortex_m_ns::quantized_mean.out")
+  nsx_executorch_configure_from_sidecars("${WORK}/h.pte.json")
+  expect(extra_ns.provider "${NSX_EXECUTORCH_CMSIS_NN_PROVIDER}" ns)
+  expect(extra_ns.ns_ops "${NSX_EXECUTORCH_ENABLE_NS_OPS}" ON)
+  expect(extra_ns.ns "${NSX_EXECUTORCH_NS_SELECT_OPS_LIST}" "cortex_m_ns::quantized_mean.out")
+endfunction()
+case_extra_ns_selects_the_provider()
 
 # -- an option already ON stays ON ---------------------------------------------
 function(case_never_switched_off)
@@ -313,6 +335,10 @@ foreach(_bad null "\"haot_x\"" "[]")
   expect_failure("malformed_modules(${_bad})" "helia_aot_modules" "${WORK}/malformed.pte.json")
 endforeach()
 
+write_sidecar(stock_only PTE "stock only" CORTEX_M "cortex_m::quantized_add.out")
+expect_failure(extra_ns_provider "-DNSX_EXECUTORCH_NS_SELECT_OPS_LIST needs cortex_m_ns:: operators or heliaAOT"
+  "${WORK}/stock_only.pte.json" "-DNSX_EXECUTORCH_NS_SELECT_OPS_LIST=cortex_m_ns::quantized_mean.out"
+  -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=arm)
 write_sidecar(wants_ns PTE "wants ns" NS "cortex_m_ns::quantized_mean.out")
 expect_failure(provider "need NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns, but the provider is 'arm'"
   "${WORK}/wants_ns.pte.json" -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=arm)
