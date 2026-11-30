@@ -197,9 +197,9 @@ Splitting activations across multiple planned arenas at export time
 
 `kernel_provider="arm"` reproduces the stock flow exactly (zero
 `cortex_m_ns::` ops). With `"ns"`, ops that fail a lowering qualifier stay
-portable ATen ops (correct but slow) and are reported in
-`portable_fallback_ops` so the matching
-`NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST` value can be applied.
+portable ATen ops (correct but slow). `portable_fallback_ops` lists every
+portable operator the program calls, and `portable_select_ops_list` is the
+matching `NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST` value (the sidecar's).
 
 Tier 1 restrictions (documented qualifiers; anything else falls back):
 

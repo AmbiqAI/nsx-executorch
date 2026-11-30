@@ -157,15 +157,13 @@ class FloatModel(torch.nn.Module):
         return torch.softmax(self.linear(torch.nn.functional.hardswish(self.conv(x)).flatten(1)), dim=-1)
 
 
-def _portable_kernels() -> set[str]:
-    """The operators ExecuTorch's portable kernel library implements, from its functions.yaml."""
-    import re
-    from importlib.resources import files
+def _portable_kernels() -> frozenset[str]:
+    """The operators ExecuTorch's portable kernel library implements, as export() reads them."""
+    from nsx_cortex_m.export import _portable_kernels as portable_kernels
 
-    text = (files("executorch") / "kernels" / "portable" / "functions.yaml").read_text()
-    aten = {f"aten::{name}" for name in re.findall(r"^- op: (\S+)$", text, flags=re.MULTILINE)}
-    # Operators outside aten are listed with their schema and their namespace.
-    return aten | set(re.findall(r"^- func: (\w+::[\w.]+)\(", text, flags=re.MULTILINE))
+    kernels = portable_kernels()
+    assert kernels is not None, "the installed ExecuTorch ships kernels/portable/functions.yaml"
+    return kernels
 
 
 def _float_pt2(tmp_path, dtype):
@@ -267,3 +265,26 @@ def test_the_same_model_unquantized_has_kernels_for_every_operator(tmp_path):
     out = tmp_path / "float.pte"
     assert _compile(path, out, "--no-quantize") == 0
     assert set(load_sidecar(out)["operators"]["portable"]) <= _portable_kernels()
+
+
+def test_portable_kernels_listed_without_a_namespace_are_aten():
+    # functions.yaml lists some aten operators by schema with no namespace (bitwise_left_shift.Tensor_out).
+    kernels = _portable_kernels()
+    assert "aten::bitwise_left_shift.Tensor_out" in kernels
+    assert "dim_order_ops::_to_dim_order_copy.out" in kernels
+
+
+class AddFloat(torch.nn.Module):
+    def forward(self, x, y):
+        return x + y
+
+
+def test_the_select_list_names_every_portable_operator_the_program_calls(tmp_path):
+    from nsx_cortex_m import export
+
+    example = (ramp_tensor(-2, 2, (1, 8)), ramp_tensor(-1, 1, (1, 8)))
+    result = export(AddFloat().eval(), example, kernel_provider="ns", quantize_model=False)
+    assert "aten::add.out" in result.portable_fallback_ops
+    result.write_pte(tmp_path / "add.pte")
+    # The same list the sidecar records, which configures the firmware.
+    assert result.portable_select_ops_list == load_sidecar(tmp_path / "add.pte")["portable_select_ops_list"]
