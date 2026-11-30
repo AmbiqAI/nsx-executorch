@@ -55,7 +55,11 @@ def duplicate_dequantizes(graph_module: torch.fx.GraphModule) -> int:
         schema = getattr(node.target, "_schema", None)
         if node.op != "call_function" or schema is None or schema.name not in _DEQUANTIZE:
             continue
-        for user in list(node.users)[1:]:
+        # The graph output keeps the original: the program's signature names its outputs by node, and to_backend()
+        # refuses a program whose output is another node. A program loaded from a file adds its output last, so the
+        # output is never first by itself.
+        users = sorted(node.users, key=lambda user: user.op != "output")
+        for user in users[1:]:
             with graph.inserting_before(user):
                 copy = graph.node_copy(node)
             user.replace_input_with(node, copy)

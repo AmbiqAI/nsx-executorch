@@ -180,6 +180,35 @@ def _blobs(result) -> list[DelegateBlob]:
 # -- unit tests -----------------------------------------------------------------------------------------------
 
 
+def test_a_dequantize_shared_by_an_operator_and_the_output_keeps_the_output(tmp_path):
+    # PT2E gives each consumer its own dequantize, but a program from elsewhere can share one between an operator and
+    # a model output. Saved and loaded, the output is its last consumer; duplicate_dequantizes() must leave the output
+    # on the original, which the program's signature names, or to_backend() refuses the program.
+    import torchao.quantization.pt2e  # noqa: F401  (registers quantized_decomposed for torch.export.load)
+
+    from nsx_cortex_m.helia_aot.partitioner import merge_dequantizes
+
+    class ConvAndOutput(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.a = torch.nn.Conv2d(4, 4, 1)
+            self.b = torch.nn.Conv2d(4, 4, 1)
+
+        def forward(self, x):
+            y = self.a(x)
+            return self.b(y), y
+
+    torch.manual_seed(0)
+    inputs = (torch.randn(1, 4, 6, 6).to(memory_format=torch.channels_last),)
+    quantized = _quantized(ConvAndOutput().eval(), inputs)
+    assert merge_dequantizes(quantized.graph_module) == 1
+    torch.export.save(quantized, tmp_path / "shared.pt2")
+    shared = torch.export.load(tmp_path / "shared.pt2")
+    result = export(shared, inputs, kernel_provider="ns",
+                    helia_aot=HeliaAotOptions(output_dir=tmp_path / "modules", platform="apollo4p_evb"))
+    assert "executorch_call_delegate" in result.edge_ops
+
+
 def test_a_partition_with_a_float_boundary_is_not_a_delegate(tmp_path):
     # Lowered directly, without the partitioner, the program takes and returns float tensors. heliaAOT would
     # import it (its int8 boundary is inside), but the runtime copies the ExecuTorch tensors as they are.
