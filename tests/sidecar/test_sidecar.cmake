@@ -268,6 +268,41 @@ write_sidecar(wants_ns PTE "wants ns" NS "cortex_m_ns::quantized_mean.out")
 expect_failure(provider "need NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns, but the provider is 'arm'"
   "${WORK}/wants_ns.pte.json" -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=arm)
 
+# -- the provider across configures: a configure of a real project keeps a cache
+function(configure_provider case build)
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_LIST_DIR}/provider" -B "${WORK}/${build}" ${ARGN}
+    RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+  string(REGEX REPLACE "[ \t\r\n]+" " " _text "${_out}${_err}")
+  if(_text MATCHES "provider=([a-z]+)")
+    set(_provider "${CMAKE_MATCH_1}")
+  elseif(NOT _rc EQUAL 0)
+    set(_provider "error")
+  endif()
+  set(${case}_provider "${_provider}" PARENT_SCOPE)
+  set(${case}_text "${_text}" PARENT_SCOPE)
+endfunction()
+
+write_sidecar(stock_model PTE "stock model" CORTEX_M "cortex_m::quantized_add.out")
+# A model that needs ns selects it, and the next configure keeps it.
+configure_provider(first needs_ns_twice "-DSIDECARS=${WORK}/wants_ns.pte.json")
+expect(provider.first "${first_provider}" ns)
+configure_provider(again needs_ns_twice "-DSIDECARS=${WORK}/wants_ns.pte.json")
+expect(provider.reconfigure "${again_provider}" ns)
+# A model re-exported to need ns switches nsx-executorch's default.
+configure_provider(stock reexport "-DSIDECARS=${WORK}/stock_model.pte.json")
+expect(provider.default "${stock_provider}" arm)
+configure_provider(reexport reexport "-DSIDECARS=${WORK}/wants_ns.pte.json")
+expect(provider.reexport "${reexport_provider}" ns)
+# A provider someone chose is not switched: on the first configure, or after an automatic one.
+configure_provider(chosen chosen_arm "-DSIDECARS=${WORK}/wants_ns.pte.json" -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=arm)
+expect(provider.chosen "${chosen_provider}" error)
+if(NOT chosen_text MATCHES "but the provider is 'arm'")
+  _fail("provider.chosen: ${chosen_text}")
+endif()
+configure_provider(rechosen needs_ns_twice "-DSIDECARS=${WORK}/wants_ns.pte.json" -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=arm)
+expect(provider.rechosen "${rechosen_provider}" error)
+
 get_property(_failures GLOBAL PROPERTY sidecar_test_failures)
 list(LENGTH _failures _count)
 if(_count GREATER 0)
