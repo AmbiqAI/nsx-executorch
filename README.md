@@ -18,7 +18,10 @@ Set `NSX_EXECUTORCH_CMSIS_NN_PROVIDER` before adding the module:
 set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER arm CACHE STRING "" FORCE)
 ```
 
-- `arm` (default) resolves the `arm-cmsis-nn` NSX module (repo
+The default, `auto`, is `arm` unless PTE sidecars select `ns` (see
+`nsx_executorch_configure_from_sidecars()` below).
+
+- `arm` resolves the `arm-cmsis-nn` NSX module (repo
   `AmbiqAI/arm-cmsis-nn`, exported target `nsx::arm_cmsis_nn`), which itself
   vendors pinned, stock upstream CMSIS-NN and CMSIS 6 sources.
 - `ns` resolves `nsx-cmsis-nn` v7.29.2 (project repo
@@ -174,10 +177,10 @@ nsx_executorch_link_helia_aot_modules(app
   portable list given with `-D` is added to the union, and an option already
   ON stays ON.
 - A model that needs `cortex_m_ns::` operators or heliaAOT needs the ns
-  provider: the function selects `NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns`, in
-  the cache too, when nobody chose a provider (nsx-executorch's default `arm`
-  is not a choice, so a model re-exported to need ns switches it), and fails,
-  naming the sidecar, when someone chose another one. It also
+  provider: the function selects `NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns` when
+  nobody chose a provider (unset, or the default `auto`, so a model re-exported
+  to need ns selects it too), and fails, naming the sidecar, when someone chose
+  `arm`. It also
   raises `NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS` when the models call more
   modules than the registry holds.
 - Several sidecars configure what all of them need, so firmware can swap

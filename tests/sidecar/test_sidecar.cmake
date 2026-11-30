@@ -302,6 +302,14 @@ if(NOT chosen_text MATCHES "but the provider is 'arm'")
 endif()
 configure_provider(rechosen needs_ns_twice "-DSIDECARS=${WORK}/wants_ns.pte.json" -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=arm)
 expect(provider.rechosen "${rechosen_provider}" error)
+# After a stock-only configure left the default, an explicit arm is a choice too (not the default it equals).
+configure_provider(stock_first default_then_arm "-DSIDECARS=${WORK}/stock_model.pte.json")
+expect(provider.stock_first "${stock_first_provider}" arm)
+configure_provider(explicit_arm default_then_arm "-DSIDECARS=${WORK}/wants_ns.pte.json" -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=arm)
+expect(provider.explicit_arm_after_default "${explicit_arm_provider}" error)
+# auto given by hand is the default: the sidecars choose.
+configure_provider(explicit_auto explicit_auto "-DSIDECARS=${WORK}/wants_ns.pte.json" -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=auto)
+expect(provider.explicit_auto "${explicit_auto_provider}" ns)
 
 get_property(_failures GLOBAL PROPERTY sidecar_test_failures)
 list(LENGTH _failures _count)
