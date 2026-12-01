@@ -373,3 +373,20 @@ def test_convert_air_needs_the_models_file_and_leaves_the_configuration_alone(tm
         convert_air(air, cfg)
     assert cfg.model_dump(mode="json") == before
 
+
+
+def test_a_test_case_takes_its_one_sample_without_making_or_reading_the_others(tmp_path):
+    # --test-case uses the first sample of SAMPLES: a large random:N or .npz must not be materialised to get it.
+    import numpy as np
+
+    from nsx_cortex_m.cli import _calibration
+
+    example = (torch.zeros(1, 4, 8, 8),)
+    assert len(_calibration("random:1000", example, limit=1)) == 1
+    # The second batch has a shape the model cannot take; reading it would fail.
+    path = tmp_path / "samples.npz"
+    np.savez(path, a=np.zeros((3, 4, 8, 8), np.float32), b=np.zeros((2, 5, 5), np.float32))
+    (first,) = _calibration(str(path), example, limit=1)
+    assert tuple(first[0].shape) == (1, 4, 8, 8)
+    with pytest.raises(SystemExit, match="has shape"):
+        _calibration(str(path), example)

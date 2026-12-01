@@ -56,11 +56,15 @@ def _load_pt2(path: Path):
     return exported, tuple(args)
 
 
-def _calibration(spec: str, example: tuple) -> list[tuple]:
+def _calibration(spec: str, example: tuple, limit: "int | None" = None) -> list[tuple]:
+    """The samples ``spec`` names, 'random:N' or an .npz of batches; with ``limit``, only the first ``limit``,
+    without generating or reading the rest."""
     import torch
 
     if spec.startswith("random:"):
         count = int(spec.split(":", 1)[1])
+        if limit is not None:
+            count = min(count, limit)
         samples = []
         for index in range(count):
             generator = torch.Generator().manual_seed(index)
@@ -83,20 +87,22 @@ def _calibration(spec: str, example: tuple) -> list[tuple]:
     path = Path(spec)
     if not path.is_file():
         raise SystemExit(f"calibration file not found: {path}")
+    if len(example) != 1:
+        raise SystemExit("npz calibration currently supports single-input models")
     archive = np.load(path)
     keys = sorted(archive.files)
     samples = []
     for key in keys:
+        if limit is not None and len(samples) >= limit:
+            break
         batch = archive[key]
         if batch.shape[1:] != tuple(example[0].shape[1:]):
             raise SystemExit(
                 f"{path}:{key} has shape {batch.shape}, expected "
                 f"(N, *{tuple(example[0].shape[1:])})"
             )
-        for row in batch:
+        for row in batch[: None if limit is None else limit - len(samples)]:
             samples.append((torch.from_numpy(row[None, ...]).float(),))
-    if len(example) != 1:
-        raise SystemExit("npz calibration currently supports single-input models")
     return samples
 
 
@@ -182,7 +188,8 @@ def _compile_with_helia_aot(args, quantized, example, mode: str, output: Path) -
     options = HeliaAotOptions(output_dir=args.helia_aot_dir or output.parent, debug_program=args.debug_program)
     if args.platform is not None:
         options.platform = args.platform
-    test_inputs = _calibration(args.test_case, example)[0] if args.test_case is not None else None
+    # The test case runs one stimulus: take the first sample without making or reading the others.
+    test_inputs = _calibration(args.test_case, example, limit=1)[0] if args.test_case is not None else None
     try:
         built = build(
             quantized, example, options, mode=mode, name=args.name, int8_io=args.int8_io, test_inputs=test_inputs
