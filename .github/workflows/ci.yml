@@ -193,6 +193,12 @@ jobs:
           got="$(linked build/real-ns-select/nsx_executorch_link_check)"
           want="cortex_m::native::dequantize_per_tensor_out cortex_m::native::quantize_per_tensor_out cortex_m::native::quantized_linear_out cortex_m_ns::native::quantized_mean_out "
           test "$got" = "$want" || { echo "::error::linked kernels: $got"; exit 1; }
+          # Each registration library is linked once: a second copy registers its
+          # kernels again, which aborts before main(). The names above are
+          # deduplicated, so count the registration initializers instead.
+          inits() { arm-none-eabi-nm "$1" | grep -c '_GLOBAL__sub_I_RegisterCodegen' || true; }
+          got="$(inits build/real-ns-select/nsx_executorch_link_check)"
+          test "$got" = 2 || { echo "::error::$got registration initializers, expected 2"; exit 1; }
           # The registration libraries must reference exactly the selection.
           registered() {
             arm-none-eabi-nm -C -u "$(find build/real-ns-select -name "lib$1.a" | head -n1)" |
@@ -240,6 +246,8 @@ jobs:
           cmake --build build/real-ns-select-none --target nsx_executorch_link_check --parallel 2
           got="$(linked build/real-ns-select-none/nsx_executorch_link_check)"
           test -z "$got" || { echo "::error::NONE links kernels: $got"; exit 1; }
+          got="$(inits build/real-ns-select-none/nsx_executorch_link_check)"
+          test "$got" = 0 || { echo "::error::NONE links $got registration initializers"; exit 1; }
           (cd build/real-ns-select-none && cmake --graphviz=deps.dot . > /dev/null)
           python3 - build/real-ns-select-none/deps.dot <<'PY'
           import re, sys
