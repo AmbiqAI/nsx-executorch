@@ -178,6 +178,14 @@ def _write_pte(result, output: Path, provider: str) -> None:
         )
 
 
+def _test_case_sample(spec: str, example: tuple) -> tuple:
+    """The one stimulus of --test-case: the first sample of ``spec``, without making or reading the others."""
+    samples = _calibration(spec, example, limit=1)
+    if not samples:
+        raise SystemExit(f"--test-case {spec}: no sample to run (an empty .npz, a batch with no rows, or random:0)")
+    return samples[0]
+
+
 def _compile_with_helia_aot(args, quantized, example, mode: str, output: Path) -> "int | None":
     """Compile the quantized program with heliaAOT and return the exit code, or None when --helia-aot auto
     should lower it without heliaAOT."""
@@ -188,8 +196,7 @@ def _compile_with_helia_aot(args, quantized, example, mode: str, output: Path) -
     options = HeliaAotOptions(output_dir=args.helia_aot_dir or output.parent, debug_program=args.debug_program)
     if args.platform is not None:
         options.platform = args.platform
-    # The test case runs one stimulus: take the first sample without making or reading the others.
-    test_inputs = _calibration(args.test_case, example, limit=1)[0] if args.test_case is not None else None
+    test_inputs = (lambda: _test_case_sample(args.test_case, example)) if args.test_case is not None else None
     try:
         built = build(
             quantized, example, options, mode=mode, name=args.name, int8_io=args.int8_io, test_inputs=test_inputs

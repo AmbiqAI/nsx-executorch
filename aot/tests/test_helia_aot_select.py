@@ -390,3 +390,22 @@ def test_a_test_case_takes_its_one_sample_without_making_or_reading_the_others(t
     assert tuple(first[0].shape) == (1, 4, 8, 8)
     with pytest.raises(SystemExit, match="has shape"):
         _calibration(str(path), example)
+
+
+def test_cli_test_case_with_no_sample_is_an_error(covered_pt2, tmp_path):
+    import numpy as np
+
+    empty = tmp_path / "empty.npz"
+    np.savez(empty)
+    for spec in (str(empty), "random:0"):
+        with pytest.raises(SystemExit, match="no sample to run"):
+            _compile(covered_pt2, tmp_path, "--test-case", spec)
+    assert not list((tmp_path / "out").glob("*.pt2")), "nothing is written before the samples are read"
+
+
+def test_cli_test_case_samples_are_not_read_for_a_pte(covered_pt2, mixed_pt2, tmp_path, capsys):
+    # A delegate build has no test case, forced or chosen by auto: a sample file it would never use must not stop it.
+    missing = str(tmp_path / "missing.npz")
+    assert _compile(covered_pt2, tmp_path / "forced", "--helia-aot", "delegate", "--test-case", missing) == 0
+    assert _compile(mixed_pt2, tmp_path / "auto", "--test-case", missing) == 0
+    assert capsys.readouterr().err.count("--test-case has no effect on a PTE") == 2
