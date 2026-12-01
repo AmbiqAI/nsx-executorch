@@ -174,7 +174,7 @@ def _write_pte(result, output: Path, provider: str, quantized: bool = True) -> N
     if not quantized:
         print(
             "note: the model is not quantized, so every operator runs on the portable kernels "
-            "in the model's own dtype.",
+            "in the model's own dtype. Build its firmware with NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF.",
             file=sys.stderr,
         )
     elif manifest["operators"]["portable"] and provider == "ns":
