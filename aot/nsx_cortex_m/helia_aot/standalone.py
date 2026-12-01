@@ -284,6 +284,10 @@ def _compile_quantized(
     from .codegen import save_program
 
     program = _air_program(edge_program, name or "model")  # refuses a model it does not cover, writing nothing
+    if callable(test_inputs):
+        # Made only now that the model is a module (a delegate build has no test case, and reads no samples), and
+        # before anything is written, so samples that cannot be read leave no file behind.
+        test_inputs = test_inputs()
     source = save_program(quantized, options)  # the whole program: partition 0 of its file
     name = name or module_name_for(source, options.module_prefix)
     golden_data = None

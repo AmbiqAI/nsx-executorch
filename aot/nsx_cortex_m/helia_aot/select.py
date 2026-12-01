@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from .codegen import HeliaAotOptions
 from .standalone import CompiledModel, NotFullyDelegableError, _compile_quantized, _quantized_program, check_module_name
@@ -56,7 +56,7 @@ def build(
     calibration_samples: Optional[Sequence[tuple[Any, ...]]] = None,
     target_config=None,
     int8_io: bool = False,
-    test_inputs: Optional[Sequence[Any]] = None,
+    test_inputs: "Optional[Sequence[Any] | Callable[[], Sequence[Any]]]" = None,
 ) -> HeliaAotBuild:
     """Compile `model` with heliaAOT, as a plain module when it can and through ExecuTorch otherwise.
 
@@ -65,7 +65,8 @@ def build(
     one path. A float model is quantized once (ns quantizer, `calibration_samples`) and lowered to the edge
     dialect once, so both paths see the same program. `name` names the plain module; `int8_io` applies to the
     delegate's PTE (a plain module's boundary is always int8).
-    `test_inputs` give a plain module heliaAOT's test case (see compile_model); a delegate build has none.
+    `test_inputs` give a plain module heliaAOT's test case (see compile_model); a delegate build has none. They can
+    be a function that returns them, called only when the build is a plain module, so a delegate build reads none.
 
     Raises NotFullyDelegableError when mode="module" and heliaAOT cannot compile the whole model, ValueError
     when `name` is not a C identifier, and heliaAOT's own error when it cannot compile what the chosen path gives
