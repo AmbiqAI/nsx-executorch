@@ -35,6 +35,11 @@ int main(int argc, char **argv)
         fseek(f, 0, SEEK_END);
         long n = ftell(f);
         fseek(f, 0, SEEK_SET);
+        /* The module's own size is the boundary ABI an application relies on: check it, as host_main.c does. */
+        if ((size_t)n != ctx.inputs[i].size) {
+            fprintf(stderr, "input %u: %ld bytes, the module holds %u\n", i, n, (unsigned)ctx.inputs[i].size);
+            return 75;
+        }
         if (fread((void *)ctx.inputs[i].data, 1, (size_t)n, f) != (size_t)n) return 69;
         fclose(f);
     }
@@ -46,6 +51,10 @@ int main(int argc, char **argv)
         if (!colon) return 72;
         *colon = '\0';
         size_t nbytes = (size_t)strtoul(colon + 1, NULL, 10);
+        if (nbytes != ctx.outputs[o].size) {
+            fprintf(stderr, "output %u: %u bytes, the module holds %u\n", o, (unsigned)nbytes, (unsigned)ctx.outputs[o].size);
+            return 76;
+        }
         FILE *f = fopen(spec, "wb");
         if (!f) return 73;
         fwrite((const void *)ctx.outputs[o].data, 1, nbytes, f);
