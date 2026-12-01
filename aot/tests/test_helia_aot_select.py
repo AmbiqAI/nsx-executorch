@@ -214,6 +214,30 @@ def test_cli_prints_where_the_io_contract_is(covered_pt2, tmp_path, capsys):
     assert contract.is_file() and str(contract) in printed.replace("\n", "")
 
 
+def test_cli_test_case_gives_a_module_its_golden_data(covered_pt2, tmp_path, capsys):
+    assert _compile(covered_pt2, tmp_path, "--name", "net", "--test-case") == 0
+    out = tmp_path / "out"
+    assert (out / "net_golden.npz").is_file() and (out / "net" / "src" / "net_test_case.c").is_file()
+    assert "net_test_case_run()" in capsys.readouterr().out
+
+
+def test_cli_test_case_on_a_pte_is_a_note(mixed_pt2, tmp_path, capsys):
+    assert _compile(mixed_pt2, tmp_path, "--test-case") == 0
+    assert "--test-case has no effect on a PTE" in capsys.readouterr().err
+    assert not list((tmp_path / "out").glob("*_golden.npz"))
+
+
+@pytest.mark.parametrize("mode", [("--helia-aot", "off"), ("--provider", "arm")])
+def test_cli_heliaaot_options_without_heliaaot_are_a_note(covered_pt2, tmp_path, capsys, mode):
+    # Off by request, or auto falling back (the arm provider): the PTE is written, and the heliaAOT-only options say
+    # they went unused instead of being dropped silently.
+    assert _compile(covered_pt2, tmp_path, *mode, "--test-case", "--name", "net", "--debug-program") == 0
+    err = capsys.readouterr().err
+    assert "--test-case, --name, --platform, --debug-program only apply(ies) to heliaAOT" in err
+    assert (tmp_path / "out" / "model.pte").is_file()
+    assert not list((tmp_path / "out").glob("*_golden.npz"))
+
+
 def _fail_module_build(monkeypatch):
     """Make heliaAOT refuse to generate any module (the whole model as one, or a delegate's partition)."""
     from helia_aot.errors import InvalidConfigError
@@ -334,3 +358,39 @@ def test_convert_air_needs_the_models_file_and_leaves_the_configuration_alone(tm
         convert_air(air, cfg)
     assert cfg.model_dump(mode="json") == before
 
+
+
+def test_a_test_case_takes_its_one_sample_without_making_or_reading_the_others(tmp_path):
+    # --test-case uses the first sample of SAMPLES: a large random:N or .npz must not be materialised to get it.
+    import numpy as np
+
+    from nsx_cortex_m.cli import _calibration
+
+    example = (torch.zeros(1, 4, 8, 8),)
+    assert len(_calibration("random:1000", example, limit=1)) == 1
+    # The second batch has a shape the model cannot take; reading it would fail.
+    path = tmp_path / "samples.npz"
+    np.savez(path, a=np.zeros((3, 4, 8, 8), np.float32), b=np.zeros((2, 5, 5), np.float32))
+    (first,) = _calibration(str(path), example, limit=1)
+    assert tuple(first[0].shape) == (1, 4, 8, 8)
+    with pytest.raises(SystemExit, match="has shape"):
+        _calibration(str(path), example)
+
+
+def test_cli_test_case_with_no_sample_is_an_error(covered_pt2, tmp_path):
+    import numpy as np
+
+    empty = tmp_path / "empty.npz"
+    np.savez(empty)
+    for spec in (str(empty), "random:0"):
+        with pytest.raises(SystemExit, match="no sample to run"):
+            _compile(covered_pt2, tmp_path, "--test-case", spec)
+    assert not list((tmp_path / "out").glob("*.pt2")), "nothing is written before the samples are read"
+
+
+def test_cli_test_case_samples_are_not_read_for_a_pte(covered_pt2, mixed_pt2, tmp_path, capsys):
+    # A delegate build has no test case, forced or chosen by auto: a sample file it would never use must not stop it.
+    missing = str(tmp_path / "missing.npz")
+    assert _compile(covered_pt2, tmp_path / "forced", "--helia-aot", "delegate", "--test-case", missing) == 0
+    assert _compile(mixed_pt2, tmp_path / "auto", "--test-case", missing) == 0
+    assert capsys.readouterr().err.count("--test-case has no effect on a PTE") == 2
