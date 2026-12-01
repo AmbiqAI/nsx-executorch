@@ -168,7 +168,9 @@ float32, so expect no speed-up (not measured on a board). heliaCORE has float32 
 heliaAOT compiles float LiteRT models to them, but heliaAOT's PyTorch front end imports only quantized int8
 programs, so a PTE built this way does not use them. `--calibrate`, `--int8-io`, `--helia-aot module` /
 `delegate` and heliaAOT's `--test-case`, `--name` and `--debug-program` need an int8 model and are refused; an
-already-quantized `.pt2` lowers as usual.
+already-quantized `.pt2` lowers as usual. Build firmware that runs such a model with
+`NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF`: the default builds the portable kernels for quantized graphs,
+whose values are always finite.
 
 A PTE build writes `model.pte` plus a `model.pte.json` sidecar (schema
 `nsx-executorch.pte-manifest/1`), SHA-256-bound to that exact PTE. The

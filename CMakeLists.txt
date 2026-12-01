@@ -40,6 +40,8 @@ set(NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS 8 CACHE STRING
     "How many heliaAOT modules HeliaAotBackend can register: one per delegated partition of every PTE")
 set(NSX_EXECUTORCH_OPTIMIZATION "speed" CACHE STRING
     "Optimization objective for ExecuTorch code: speed (-O3) or size (-Os)")
+set(NSX_EXECUTORCH_PORTABLE_RELAXED_MATH ON CACHE BOOL
+    "Build the portable kernels with -funsafe-math-optimizations -ffinite-math-only; turn OFF for unquantized (float) models")
 set_property(CACHE NSX_EXECUTORCH_OPTIMIZATION PROPERTY STRINGS speed size)
 set(NSX_EXECUTORCH_ENABLE_PROGRAM_VERIFICATION OFF CACHE BOOL
     "Build and run the flatbuffer program verifier at Program::load")
@@ -484,7 +486,11 @@ _nsx_executorch_apply_module_options("${NSX_EXECUTORCH_SOURCE_ROOT}")
 # shipped under full -ffast-math before the flag audit; the runtime and every
 # other target keep strict float semantics. Linked after
 # nsx_executorch_module_flags so it survives that target's -fno-fast-math.
-if(TARGET portable_kernels)
+# An unquantized model (helia-torch --no-quantize) runs float operators on
+# these kernels, whose inputs can be NaN or infinite: firmware for one builds
+# with NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF, so isnan and its like keep
+# their meaning.
+if(TARGET portable_kernels AND NSX_EXECUTORCH_PORTABLE_RELAXED_MATH)
   add_library(nsx_executorch_portable_math_flags INTERFACE)
   # -ffinite-math-only belongs to the same relaxed contract (scaled-integer
   # ranges cannot produce NaN/Inf) and is additionally required here: GCC
