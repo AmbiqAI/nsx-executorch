@@ -14,6 +14,8 @@
 # NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns and NSX_EXECUTORCH_ENABLE_NS_OPS=ON;
 # it fails fast at Method load on provider=arm builds.
 
+import functools
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
@@ -32,39 +34,74 @@ from .quantizer_ns import NsCortexMQuantizer
 if TYPE_CHECKING:
     from .helia_aot import HeliaAotOptions
 
-# Aten ops that the NS flow tries to accelerate. Anything from this set left
-# in the final graph fell back to the portable path (a qualifier failed) and
-# must be provided via NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST.
-_NS_CANDIDATE_ATEN_OPS = {
-    "aten::sub.out",
-    "aten::hardswish.out",
-    "aten::mean.out",
-    "aten::relu.out",
-    "aten::hardtanh.out",
-    "aten::clamp.out",
-    "aten::leaky_relu.out",
-}
 
-_EDGE_TO_PORTABLE = {
-    "aten::sub.Tensor": "aten::sub.out",
-    "aten::hardswish.default": "aten::hardswish.out",
-    "aten::hardswish_.default": "aten::hardswish.out",
-    "aten::mean.dim": "aten::mean.out",
-    "aten::relu.default": "aten::relu.out",
-    "aten::relu_.default": "aten::relu.out",
-    "aten::hardtanh.default": "aten::hardtanh.out",
-    "aten::hardtanh_.default": "aten::hardtanh.out",
-    "aten::clamp.default": "aten::clamp.out",
-    "aten::clamp_.default": "aten::clamp.out",
-    "aten::leaky_relu.default": "aten::leaky_relu.out",
-    "aten::leaky_relu_.default": "aten::leaky_relu.out",
-}
+class MissingKernelError(ValueError):
+    """The lowered program calls an operator that no kernel the firmware can register implements."""
+
+
+# Operators the runtime registers itself (kernels/prim_ops/register_prim_ops.cpp), beside executorch_prim::*.
+_PRIM_OPS = frozenset({"aten::sym_size.int", "aten::sym_numel", "aten::_local_scalar_dense"})
+
+
+@functools.lru_cache(maxsize=1)
+def _portable_kernels() -> "frozenset[str] | None":
+    """The operators ExecuTorch's portable kernel library implements, from its functions.yaml; None when the
+    installed ExecuTorch does not ship it."""
+    from importlib.resources import files
+
+    try:
+        text = (files("executorch") / "kernels" / "portable" / "functions.yaml").read_text()
+    except (FileNotFoundError, ModuleNotFoundError):
+        return None
+    aten = {f"aten::{name}" for name in re.findall(r"^- op: (\S+)$", text, flags=re.MULTILINE)}
+    # Others are listed by schema, with their namespace, or without one for an aten operator
+    # (bitwise_left_shift.Tensor_out).
+    schemas = {
+        f"{namespace or 'aten'}::{name}"
+        for namespace, name in re.findall(r"^- func: (?:(\w+)::)?([\w.]+)\(", text, flags=re.MULTILINE)
+    }
+    return frozenset(aten | schemas)
+
+
+def _portable_operators(executorch_program) -> list[str]:
+    """The operators of the serialized program that are not cortex_m::/cortex_m_ns:: kernels or prim ops: the ones
+    the firmware must register from the portable kernels."""
+    from .manifest import classify_operator
+
+    plan = executorch_program._emitter_output.program.execution_plan[0]
+    names = {op.name + (f".{op.overload}" if op.overload else "") for op in plan.operators}
+    return sorted(
+        name
+        for name in names
+        if classify_operator(name) == "portable" and name not in _PRIM_OPS and not name.startswith("executorch_prim::")
+    )
+
+
+def _check_kernels(executorch_program) -> None:
+    """Refuse a program that calls an operator with no kernel: the firmware could not register it, and the PTE
+    would fail at configure (an unknown select-ops entry) or at Method load. cortex_m:: and cortex_m_ns::
+    operators are the CMSIS-NN kernels'; everything else must be a portable kernel or a prim op."""
+    portable = _portable_kernels()
+    if portable is None:
+        return
+    missing = [name for name in _portable_operators(executorch_program) if name not in portable]
+    if missing:
+        raise MissingKernelError(
+            f"the program calls {', '.join(missing)}, which no ExecuTorch kernel implements, so the firmware "
+            "could not run it. The Cortex-M passes lower an int8 hardsigmoid only right after a convolution, "
+            "linear or max pool, and the arm provider lowers hardswish the same way; anywhere else it stays a "
+            "float operator. Move the activation after such a layer, or lower the model unquantized "
+            "(quantize_model=False / --no-quantize), which decomposes it into operators that have kernels."
+        )
 
 
 @dataclass
 class ExportResult:
     executorch_program: Any
     edge_ops: dict[str, int]
+    # Every operator the program calls that runs on ExecuTorch's portable kernels: the
+    # ATen operators no Cortex-M pass lowered (an NS qualifier declined them, or the
+    # program is float). Prim ops, which the runtime registers itself, are left out.
     portable_fallback_ops: list[str] = field(default_factory=list)
     # Edge-stage graph module (functional cortex_m/cortex_m_ns ops with
     # Python reference impls); usable for host-side numeric checks. The
@@ -79,8 +116,8 @@ class ExportResult:
 
     @property
     def portable_select_ops_list(self) -> str:
-        """Value for the NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST cache option
-        covering the aten fallbacks left in this program."""
+        """Value for the NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST cache option:
+        every portable operator this program calls (the sidecar's list)."""
         return ",".join(sorted(self.portable_fallback_ops))
 
     def write_pte(self, path, sidecar: bool = True) -> None:
@@ -197,6 +234,7 @@ def export(
     target_config: Optional[CortexMTargetConfig] = None,
     int8_io: bool = False,
     helia_aot: Optional["HeliaAotOptions"] = None,
+    quantize_model: bool = True,
 ) -> ExportResult:
     """Quantize (if needed), lower and serialize `model` for the provider.
 
@@ -224,13 +262,36 @@ def export(
     heliaAOT plan names it by that file and the partition's index. See
     helia_aot/.
 
+    With `quantize_model=False` a float program is not quantized: it lowers
+    in its own floating-point dtype (float32, or float16 / bfloat16 if the
+    model was cast before torch.export) and every operator runs on
+    ExecuTorch's portable kernels. An already-quantized program lowers as
+    usual. `calibration_samples`, `int8_io` and `helia_aot` need an int8
+    program and are rejected for a float one.
+
     Returns an ExportResult with the ExecutorchProgramManager, the edge op
-    histogram and the list of NS-candidate aten ops that stayed on the
-    portable fallback path (with the matching select-ops list value).
+    histogram and the portable operators the program calls (with the
+    matching select-ops list value).
     """
     _check_kernel_provider(kernel_provider)
 
     exported = _as_exported_program(model, example_inputs)
+    if not quantize_model and not is_pt2e_quantized(exported):
+        refused = [
+            name
+            for name, given in (
+                ("calibration_samples", calibration_samples is not None),
+                ("int8_io", int8_io),
+                ("helia_aot", helia_aot is not None),
+            )
+            if given
+        ]
+        if refused:
+            raise ValueError(
+                f"{', '.join(refused)}: only for an int8 program, and with "
+                "quantize_model=False this float model stays unquantized"
+            )
+        return _lower_float(exported, kernel_provider)
     if is_pt2e_quantized(exported):
         if calibration_samples is not None:
             raise ValueError(
@@ -248,6 +309,28 @@ def export(
         )
     edge_manager = to_edge(final_export, compile_config=_stock_edge_compile_config())
     return _lower_edge(final_export, edge_manager, kernel_provider, target_config, int8_io, helia_aot)
+
+
+def _lower_float(exported, kernel_provider) -> ExportResult:
+    """export() for a float program that stays unquantized.
+
+    The stock edge config keeps linear, hardswish and hardsigmoid whole for the int8 kernels; ExecuTorch has
+    no portable kernel for them, so a float program takes the default config, which decomposes every operator
+    into the core ATen operators the portable kernels implement. The Cortex-M passes, which lower int8
+    operators to the CMSIS-NN kernels, do not run.
+    """
+    edge_manager = to_edge(exported, compile_config=EdgeCompileConfig())
+    edge_ops = _count_edge_ops(edge_manager.exported_program())
+    edge_module = edge_manager.exported_program().module()
+    executorch_program = edge_manager.to_executorch()
+    _check_kernels(executorch_program)
+    return ExportResult(
+        executorch_program=executorch_program,
+        edge_ops=edge_ops,
+        portable_fallback_ops=_portable_operators(executorch_program),
+        edge_module=edge_module,
+        kernel_provider=kernel_provider,
+    )
 
 
 def _lower_edge(final_export, edge_manager, kernel_provider, target_config, int8_io, helia_aot) -> ExportResult:
@@ -308,16 +391,14 @@ def _lower_edge(final_export, edge_manager, kernel_provider, target_config, int8
         edge_manager = _lower_with_helia_aot(edge_manager, helia_aot, target_config, source)
 
     edge_ops = _count_edge_ops(edge_manager.exported_program())
-    fallbacks = sorted(
-        {_EDGE_TO_PORTABLE[name] for name in edge_ops if name in _EDGE_TO_PORTABLE}
-    )
     edge_module = edge_manager.exported_program().module()
 
     executorch_program = edge_manager.to_executorch()
+    _check_kernels(executorch_program)
     return ExportResult(
         executorch_program=executorch_program,
         edge_ops=edge_ops,
-        portable_fallback_ops=fallbacks,
+        portable_fallback_ops=_portable_operators(executorch_program),
         edge_module=edge_module,
         kernel_provider=kernel_provider,
         io_qparams=io_qparams,
