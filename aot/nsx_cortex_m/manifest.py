@@ -61,8 +61,16 @@ def _tensor_facts(value: Any) -> dict[str, Any]:
     }
 
 
+# Operators the runtime registers itself (kernels/prim_ops/register_prim_ops.cpp), beside executorch_prim::*.
+PRIM_OPS = frozenset({"aten::sym_size.int", "aten::sym_numel", "aten::_local_scalar_dense"})
+
+
 def classify_operator(name: str) -> str:
-    """Kernel class for one serialized operator name."""
+    """Kernel class for one serialized operator name: "stock" and "ns" are the CMSIS-NN kernels, "prim" the
+    operators the runtime registers itself, and "portable" the ones the firmware registers from the portable
+    kernels (the select list)."""
+    if name.startswith("executorch_prim::") or name in PRIM_OPS:
+        return "prim"
     if name.startswith("cortex_m_ns::"):
         return "ns"
     if name.startswith("cortex_m::"):
@@ -75,7 +83,9 @@ def build_manifest(result: Any, pte_bytes: bytes, kernel_provider: str) -> dict[
     program = result.executorch_program._emitter_output.program
     plan = program.execution_plan[0]
     operators = sorted({_operator_name(op) for op in plan.operators})
-    by_class: dict[str, list[str]] = {"stock": [], "ns": [], "portable": []}
+    # Prim ops are classified so they stay out of the portable list, and are not recorded: the firmware registers them
+    # whatever the program calls.
+    by_class: dict[str, list[str]] = {"stock": [], "ns": [], "portable": [], "prim": []}
     for name in operators:
         by_class[classify_operator(name)].append(name)
 
