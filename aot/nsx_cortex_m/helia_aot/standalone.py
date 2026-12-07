@@ -79,12 +79,26 @@ class IoTensor:
     def quantize(self, x: torch.Tensor) -> torch.Tensor:
         """`x` (logical shape, float) as the int8 tensor in physical order the module reads.
 
-        Computed as ExecuTorch's quantize_per_tensor does, by multiplying with the reciprocal of the scale:
-        dividing by the scale rounds a few values one code differently.
+        Rounded as ExecuTorch's Cortex-M quantize_per_tensor kernel rounds on a Helium target (Cortex-M55), as one call
+        on `x` in the module's physical order would. The kernel multiplies by the float32 reciprocal of the scale.
+        Its vector loop, over blocks of 16 elements, rounds the exact product to the nearest integer (a fused
+        multiply-add); its scalar loop, over the last numel % 16 elements, rounds the product to float32 first.
+        The two differ by one code for a few values: 0.35 at a scale of 0.1 is 3 in the vector loop and 4 in the
+        scalar one. Values whose code is beyond the int16 range saturate here; the kernel's vector loop narrows
+        them to int16 without saturating, so such inputs are out of its range.
         """
-        q = torch.round(x * (1.0 / self.scale)) + self.zero_point
-        q = torch.clamp(q, self.qmin, self.qmax).to(torch.int8)
-        return q.permute(self.dim_order).contiguous()
+        physical = x.to(torch.float32).permute(self.dim_order).contiguous()
+        shape = physical.shape
+        physical = physical.reshape(-1)
+        inverse = torch.tensor(1.0, dtype=torch.float32) / torch.tensor(self.scale, dtype=torch.float32)
+        vector = physical.numel() // 16 * 16
+        q = torch.cat([
+            # A float32 times a float32 is exact in float64, so this rounds the exact product.
+            torch.round(physical[:vector].to(torch.float64) * inverse.to(torch.float64)),
+            torch.round(physical[vector:] * inverse).to(torch.float64),
+        ])
+        q = torch.clamp(q + self.zero_point, self.qmin, self.qmax).to(torch.int8)
+        return q.reshape(shape)
 
     def dequantize(self, q: torch.Tensor) -> torch.Tensor:
         """The int8 module output `q` (physical order) as a float tensor in logical order."""

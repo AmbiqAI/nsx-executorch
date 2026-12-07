@@ -41,6 +41,7 @@ from nsx_cortex_m.helia_aot import (  # noqa: E402
     BACKEND_ID,
     DelegateBlob,
     HeliaAotOptions,
+    IoTensor,
     NotFullyDelegableError,
     TensorContract,
     compile_model,
@@ -615,22 +616,26 @@ def test_compile_model_writes_a_plain_module(tmp_path):
     assert manifest["module"] == "kws" and manifest["inputs"][0]["scale"] == x.scale
 
 
-def test_io_tensor_quantize_matches_the_boundary_kernel(tmp_path):
+def test_io_tensor_quantize_rounds_as_the_helium_boundary_kernel(tmp_path):
     model, inputs = CASES["conv3x3_relu"]
     compiled = compile_model(_quantized(model, inputs), None, _host_options(tmp_path))
     (x_spec,) = compiled.inputs
+    # Away from a rounding tie, it agrees with the host's reference kernel.
     x = inputs[0] * 3
     kernel = torch.ops.cortex_m.quantize_per_tensor(x, x_spec.scale, x_spec.zero_point, x_spec.qmin, x_spec.qmax,
                                                     torch.int8)
     assert torch.equal(x_spec.quantize(x), kernel.permute(x_spec.dim_order).contiguous())
-    # Many values, exact .5 ties among them: dividing by the scale instead of multiplying by its reciprocal
-    # rounds a few of them to another code.
-    per_sample = x[0].numel()
-    ties = (torch.arange(-4 * per_sample, 4 * per_sample, dtype=torch.float32) + 0.5) * x_spec.scale
-    dense = torch.cat([ties, torch.linspace(-4, 4, 400 * per_sample)]).reshape(-1, *x.shape[1:])
-    kernel = torch.ops.cortex_m.quantize_per_tensor(dense, x_spec.scale, x_spec.zero_point, x_spec.qmin,
-                                                    x_spec.qmax, torch.int8)
-    assert torch.equal(x_spec.quantize(dense), kernel.permute(x_spec.dim_order).contiguous())
+    # At one, it rounds as the Cortex-M55 kernel does (backends/cortex_m/ops/op_quantize_per_tensor.cpp). 0.35 is
+    # 0.3499999940395355 in float32; times 10, the reciprocal of float32(0.1), it is 3.4999999403953552. The vector
+    # loop rounds that exact product, to 3. The scalar loop, for the last numel % 16 elements, rounds it to float32
+    # first, 3.5, and then to the even 4. The host's reference kernel gives 4 everywhere.
+    spec = IoTensor(name="x", shape=(1, 17), dim_order=(0, 1), physical_shape=(1, 17), dtype="int8",
+                    scale=float(torch.tensor(0.1, dtype=torch.float32)), zero_point=0, qmin=-128, qmax=127)
+    assert spec.quantize(torch.full((1, 17), 0.35)).tolist() == [[3] * 16 + [4]]
+    assert torch.ops.cortex_m.quantize_per_tensor(torch.full((1, 17), 0.35), spec.scale, 0, -128, 127,
+                                                  torch.int8).tolist() == [[4] * 17]
+    # Out of range saturates.
+    assert spec.quantize(torch.tensor([[-1e4] * 16 + [1e4]])).tolist() == [[-128] * 16 + [127]]
     # dequantize() reads the module's bytes (physical layout) as the boundary kernel reads the logical tensor.
     (y_spec,) = compiled.outputs
     q = torch.randint(-128, 128, y_spec.physical_shape, dtype=torch.int8)

@@ -321,7 +321,9 @@ compiled.inputs[0].quantize(x)   # float, logical shape -> int8 bytes in the mod
   `build()`, which picks `compile_model()` or the delegate by coverage (`helia-torch compile` does this by
   default).
 - **The boundary is the application's.** The module takes and returns int8 tensors in their physical (dim
-  order) layout, NHWC for channels_last; `IoTensor.quantize()` / `dequantize()` convert.
+  order) layout, NHWC for channels_last; `IoTensor.quantize()` / `dequantize()` convert. `quantize()` rounds as
+  the Cortex-M55 boundary kernel would for the same tensor, so its codes match those a PTE's input quantize gives on
+  the target.
 - **What it saves.** On an Apollo510 EVB the KWS DS-CNN as a standalone module took 1,622,688 cycles and
   152,788 bytes of flash (measured with an earlier heliaAOT front end, which named tensors in graph order), against 1,625,907 cycles and 195,776 bytes through the ExecuTorch runtime and the
   delegate (int8 I/O, no `cortex_m` operators registered). The difference is the runtime (about 26 KB), the PTE,
