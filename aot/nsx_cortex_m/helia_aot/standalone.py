@@ -227,8 +227,8 @@ def golden_arrays(
     """One test case for a compiled module, as heliaAOT's golden data: ``input_N`` and ``output_N`` int8 arrays.
 
     `test_inputs` are float tensors in the model's logical shapes. The inputs are quantized as the module's
-    boundary is (IoTensor.quantize). The expected outputs are what the model's reference kernels compute for
-    them: the quantized program lowered for the ns provider without heliaAOT, which the module matches byte for
+    boundary is (IoTensor.quantize, which rounds as the target does). The expected outputs are what the model's
+    reference kernels compute for those codes: the quantized program lowered for the ns provider without heliaAOT, which the module matches byte for
     byte. Running the quantized program in PyTorch instead would not do: its float arithmetic rounds a step or
     two differently from the integer kernels.
 
@@ -245,11 +245,15 @@ def golden_arrays(
     for index, (spec, x) in enumerate(zip(inputs, test_inputs)):
         if tuple(x.shape) != tuple(spec.shape):
             raise ValueError(f"test input {index} has shape {tuple(x.shape)}, but the model's is {spec.shape}")
-    reference = export(quantized, test_inputs, kernel_provider="ns").edge_module
+    codes = [spec.quantize(x) for spec, x in zip(inputs, test_inputs)]
+    # The reference quantizes its inputs with the host's rounding, which differs from the target's near a tie
+    # (IoTensor.quantize). Given the codes' own values, it quantizes them back to the same codes.
+    on_codes = tuple(spec.dequantize(q) for spec, q in zip(inputs, codes))
+    reference = export(quantized, on_codes, kernel_provider="ns").edge_module
     # The reference module rebuilds the model's output structure (a dict, nested tuples); the module's outputs are
     # its leaves, in order.
-    expected = torch.utils._pytree.tree_leaves(reference(*test_inputs))
-    arrays = {f"input_{i}": spec.quantize(x).numpy() for i, (spec, x) in enumerate(zip(inputs, test_inputs))}
+    expected = torch.utils._pytree.tree_leaves(reference(*on_codes))
+    arrays = {f"input_{i}": q.numpy() for i, q in enumerate(codes)}
     arrays.update({f"output_{i}": spec.quantize(y).numpy() for i, (spec, y) in enumerate(zip(outputs, expected))})
     return arrays
 

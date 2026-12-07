@@ -786,6 +786,35 @@ def test_the_generated_test_case_fails_on_wrong_expected_outputs(tmp_path, ns_cm
     assert _run_test_case(cc, ns_root, ns_lib, compiled.module_dir, "wrong", tmp_path) != 0
 
 
+def test_golden_outputs_are_computed_from_the_stored_input_codes(tmp_path, ns_cmsis_nn_lib):
+    # Inputs whose code differs between the target's rounding (IoTensor.quantize) and the host's: the expected
+    # outputs must come from the codes stored in the golden data, so the test case passes with no tolerance.
+    import numpy as np
+
+    cc, ns_root, ns_lib = ns_cmsis_nn_lib
+    model, inputs = CASES["relu"]
+    quantized = _quantized(model, inputs)
+    (spec,) = compile_model(quantized, None, _host_options(tmp_path / "probe")).inputs
+    inverse = np.float32(1) / np.float32(spec.scale)
+    # float32 values within a few ulps of each half-way point, kept where the two roundings disagree.
+    ties = (np.arange(-60.5, 60.5, 1.0) / np.float64(inverse)).astype(np.float32)
+    ulp = np.spacing(ties)
+    near = np.concatenate([ties + k * ulp for k in range(-4, 5)]).astype(np.float32)
+    splits = list(near[np.rint(near.astype(np.float64) * np.float64(inverse)) != np.rint(near * inverse)])
+    assert len(splits) >= 4, "no inputs that round differently at this scale"
+    physical = torch.zeros(spec.physical_shape)
+    flat = physical.reshape(-1)
+    flat[:16] = torch.tensor((splits * 16)[:16])  # the vector loop's elements
+    x = physical.permute([spec.dim_order.index(d) for d in range(len(spec.dim_order))])
+    host = torch.ops.cortex_m.quantize_per_tensor(x, spec.scale, spec.zero_point, spec.qmin, spec.qmax, torch.int8)
+    assert not torch.equal(spec.quantize(x), host.permute(spec.dim_order).contiguous()), "the roundings agree"
+
+    options = _host_options(tmp_path / "modules")
+    options.extra = {"test": {"tolerance": 0}}
+    compiled = compile_model(quantized, None, options, name="ties", test_inputs=(x,))
+    assert _run_test_case(cc, ns_root, ns_lib, compiled.module_dir, "ties", tmp_path) == 0
+
+
 def test_a_test_setting_in_extra_is_kept(tmp_path):
     model, inputs = CASES["conv1x1"]
     options = _host_options(tmp_path)
