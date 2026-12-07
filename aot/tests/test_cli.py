@@ -288,3 +288,24 @@ def test_the_select_list_names_every_portable_operator_the_program_calls(tmp_pat
     result.write_pte(tmp_path / "add.pte")
     # The same list the sidecar records, which configures the firmware.
     assert result.portable_select_ops_list == load_sidecar(tmp_path / "add.pte")["portable_select_ops_list"]
+
+
+def test_prim_ops_are_left_out_of_both_select_lists():
+    # The runtime registers prim ops itself; counting them in the select list would count them twice against
+    # MAX_KERNEL_NUM. Views lower to view_copy here, so the prim ops are added to a lowered program's table.
+    from executorch.exir.schema import Operator
+
+    from nsx_cortex_m import export
+    from nsx_cortex_m.export import _portable_operators
+    from nsx_cortex_m.manifest import build_manifest
+
+    example = (ramp_tensor(-2, 2, (1, 8)), ramp_tensor(-1, 1, (1, 8)))
+    result = export(AddFloat().eval(), example, kernel_provider="ns", quantize_model=False)
+    plan = result.executorch_program._emitter_output.program.execution_plan[0]
+    plan.operators += [Operator(name="executorch_prim::et_view", overload="default"),
+                       Operator(name="aten::sym_size", overload="int")]
+    manifest = build_manifest(result, result.executorch_program.buffer, "ns")
+    assert manifest["operators"]["portable"] == ["aten::add.out"]
+    portable = _portable_operators(result.executorch_program)
+    assert portable == ["aten::add.out"]
+    assert manifest["portable_select_ops_list"] == ",".join(portable)

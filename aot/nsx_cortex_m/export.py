@@ -39,10 +39,6 @@ class MissingKernelError(ValueError):
     """The lowered program calls an operator that no kernel the firmware can register implements."""
 
 
-# Operators the runtime registers itself (kernels/prim_ops/register_prim_ops.cpp), beside executorch_prim::*.
-_PRIM_OPS = frozenset({"aten::sym_size.int", "aten::sym_numel", "aten::_local_scalar_dense"})
-
-
 @functools.lru_cache(maxsize=1)
 def _portable_kernels() -> "frozenset[str] | None":
     """The operators ExecuTorch's portable kernel library implements, from its functions.yaml; None when the
@@ -70,11 +66,7 @@ def _portable_operators(executorch_program) -> list[str]:
 
     plan = executorch_program._emitter_output.program.execution_plan[0]
     names = {op.name + (f".{op.overload}" if op.overload else "") for op in plan.operators}
-    return sorted(
-        name
-        for name in names
-        if classify_operator(name) == "portable" and name not in _PRIM_OPS and not name.startswith("executorch_prim::")
-    )
+    return sorted(name for name in names if classify_operator(name) == "portable")
 
 
 def _check_kernels(executorch_program) -> None:
