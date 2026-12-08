@@ -260,10 +260,14 @@ provider is rejected, because heliaAOT modules link ns-cmsis-nn). List the gener
   blob's tensor contract.
 - `execute()` copies the delegate's int8 inputs in, runs the module, and copies its outputs out.
 
-**Numerics.** A delegate computes exactly what the non-delegated program computes:
+**Numerics.** A delegate computes exactly what the non-delegated program computes, with one exception: a mean
+over a channels_last tensor. Without the delegate, ExecuTorch runs that mean in float (`cortex_m_ns::quantized_mean`
+takes only a contiguous tensor), and the delegate computes it in int8, as the contiguous mean is; the two can differ
+by one step.
 
 - **Host tests.** `aot/tests/test_helia_aot.py` compiles each operator's generated module with ns-cmsis-nn on
-  the host and compares it byte for byte with ExecuTorch's reference kernels (34 cases, including broadcasting operands, padding that is neither SAME nor VALID, and the whole KWS DS-CNN).
+  the host and compares it byte for byte with ExecuTorch's reference kernels, or for that mean with the int8
+  mean's (34 cases, including broadcasting operands, padding that is neither SAME nor VALID, and the whole KWS DS-CNN).
 - **heliaAOT settings.** The delegate sets the heliaAOT attributes this needs. For example, `HARD_SWISH` runs
   the precise backend, like `arm_hard_swish_precise_s8`, not heliaAOT's default lookup table.
 - **A reference that does not match its kernel.** ExecuTorch's Python reference for
@@ -311,7 +315,8 @@ compiled.inputs[0].quantize(x)   # float, logical shape -> int8 bytes in the mod
 ```
 
 - **Same code as the delegate.** It runs the same quantization, PT2E front end and heliaAOT rules, so it is bit-exact
-  with the non-delegated ExecuTorch program. `aot/tests/test_helia_aot.py` checks all 34 cases on the host
+  with the non-delegated ExecuTorch program, except for a mean over a channels_last tensor, which can differ by one
+  step (see Numerics above). `aot/tests/test_helia_aot.py` checks all 34 cases on the host
   through `tests/helia_aot_host/standalone_main.c`, which calls the module as an application does.
 - **Input.** `model` can be an eager module or float program (quantized with the ns quantizer), or an
   already-quantized `ExportedProgram`, for example `torch.export.load()` of a saved `quantize()` result.
