@@ -56,6 +56,7 @@ performance contract, and the arm/ns providers are byte-identical in flags.
 | --- | --- | --- |
 | `NSX_EXECUTORCH_OPTIMIZATION` | `speed` | `speed` = `-O3`, `size` = `-Os` for the ExecuTorch subtree, the codegen'd ops libs, and the adapter. `speed` preserves continuity with all previously published Tier-1 numbers (which were de-facto `-O3`). Hold it constant across arm-vs-ns comparisons. |
 | `NSX_EXECUTORCH_ENABLE_PROGRAM_VERIFICATION` | `OFF` | Forwarded to `EXECUTORCH_ENABLE_PROGRAM_VERIFICATION`, and when ON the adapter also *requests* verification at `Program::load` (`Verification::InternalConsistency`) — the verifier code only executes when asked for. See rationale below. |
+| `NSX_EXECUTORCH_PORTABLE_RELAXED_MATH` | `ON` | Builds the portable kernels alone with `-funsafe-math-optimizations -ffinite-math-only`: GCC vectorizes float compare-select only under the first (portable `leaky_relu` runs about 4x faster), and in a quantized graph these kernels see dequantized, finite values. Set `OFF` for firmware that runs an unquantized model (`helia-torch compile --no-quantize`): its float inputs can be NaN or infinite, which these flags assume away (`isnan` can fold to false). |
 | `NSX_EXECUTORCH_ENABLE_PROFILING` | `OFF` | Forwarded to `EXECUTORCH_BUILD_DEVTOOLS` + `EXECUTORCH_ENABLE_EVENT_TRACER`; adds `ET_EVENT_TRACER_ENABLED` to every consumer-scope target that compiles ExecuTorch headers (see "Definition consistency"). |
 
 ## Forced stock options, and why

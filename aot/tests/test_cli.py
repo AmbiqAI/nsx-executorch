@@ -140,3 +140,172 @@ def test_compile_rejects_non_tensor_positional_inputs(tmp_path):
     _torch.export.save(exported, path)
     with pytest.raises(SystemExit, match="non-tensor inputs"):
         _compile(path, tmp_path / "x.pte")
+
+
+# --no-quantize: a float model lowers in its own dtype on ExecuTorch's portable kernels.
+
+
+class FloatModel(torch.nn.Module):
+    """Linear and hardswish, which the int8 edge config keeps whole and which have no portable kernel."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = torch.nn.Conv2d(2, 4, kernel_size=3, padding=1)
+        self.linear = torch.nn.Linear(4 * 8 * 8, 10)
+
+    def forward(self, x):
+        return torch.softmax(self.linear(torch.nn.functional.hardswish(self.conv(x)).flatten(1)), dim=-1)
+
+
+def _portable_kernels() -> frozenset[str]:
+    """The operators ExecuTorch's portable kernel library implements, as export() reads them."""
+    from nsx_cortex_m.export import _portable_kernels as portable_kernels
+
+    kernels = portable_kernels()
+    assert kernels is not None, "the installed ExecuTorch ships kernels/portable/functions.yaml"
+    return kernels
+
+
+def _float_pt2(tmp_path, dtype):
+    torch.manual_seed(0)
+    model = FloatModel().eval().to(dtype)
+    example = (ramp_tensor(-2, 2, (1, 2, 8, 8)).to(dtype),)
+    path = tmp_path / f"model_{str(dtype).split('.')[-1]}.pt2"
+    torch.export.save(torch.export.export(model, example, strict=True), path)
+    return path, model, example
+
+
+@pytest.mark.parametrize(
+    ("dtype", "scalar_type", "tolerance"),
+    [(torch.float32, "FLOAT", 1e-6), (torch.float16, "HALF", 1e-2), (torch.bfloat16, "BFLOAT16", 5e-2)],
+)
+def test_compile_no_quantize_lowers_a_float_model_on_portable_kernels(tmp_path, dtype, scalar_type, tolerance):
+    from executorch.extension.pybindings.portable_lib import _load_for_executorch_from_buffer
+
+    path, model, example = _float_pt2(tmp_path, dtype)
+    out = tmp_path / "float.pte"
+    assert _compile(path, out, "--no-quantize") == 0
+
+    manifest = load_sidecar(out)
+    assert manifest["operators"]["cortex_m"] == manifest["operators"]["cortex_m_ns"] == []
+    assert manifest["helia_aot_modules"] == []
+    assert [tensor["dtype"] for tensor in manifest["inputs"] + manifest["outputs"]] == [scalar_type] * 2
+    # Every operator must have a portable kernel, or the firmware cannot run the PTE.
+    assert set(manifest["operators"]["portable"]) <= _portable_kernels()
+
+    # The runtime reads the program from these bytes without copying them, so they must outlive the module.
+    program = out.read_bytes()
+    module = _load_for_executorch_from_buffer(program)
+    (output,) = module.forward(list(example))
+    assert output.dtype == dtype
+    torch.testing.assert_close(output.float(), model(*example).float(), atol=tolerance, rtol=0)
+
+
+@pytest.mark.parametrize(
+    ("flags", "named"),
+    [
+        (("--calibrate", "random:2"), "--calibrate"),
+        (("--int8-io",), "--int8-io"),
+        (("--helia-aot", "module"), "--helia-aot module"),
+        (("--helia-aot", "delegate"), "--helia-aot delegate"),
+        (("--test-case",), "--test-case"),
+        (("--name", "kws"), "--name"),
+        (("--debug-program",), "--debug-program"),
+    ],
+)
+def test_compile_no_quantize_refuses_what_needs_an_int8_model(float_pt2, tmp_path, flags, named):
+    with pytest.raises(SystemExit, match=f"{named} needs an int8 model"):
+        _compile(float_pt2, tmp_path / "x.pte", "--no-quantize", *flags)
+
+
+def test_compile_no_quantize_lowers_an_int8_model_as_usual(int8_pt2, tmp_path):
+    out = tmp_path / "int8.pte"
+    assert _compile(int8_pt2, out, "--provider", "arm", "--no-quantize") == 0
+    assert load_sidecar(out)["operators"]["cortex_m"]
+
+
+def test_export_without_quantization_refuses_int8_options():
+    from nsx_cortex_m import export
+
+    with pytest.raises(ValueError, match="int8_io: only for an int8 program"):
+        export(ConvReluModel().eval(), _example(), kernel_provider="ns", quantize_model=False, int8_io=True)
+
+
+# A program that calls an operator no kernel implements is refused at export, not left to fail on the target.
+
+
+class HardSigmoid(torch.nn.Module):
+    """A standalone hardsigmoid: the Cortex-M passes lower it only after a convolution, linear or max pool."""
+
+    def forward(self, x):
+        return torch.nn.functional.hardsigmoid(x)
+
+
+@pytest.mark.parametrize("provider", ["arm", "ns"])
+def test_export_refuses_an_operator_no_kernel_implements(provider):
+    from nsx_cortex_m import MissingKernelError, export
+
+    with pytest.raises(MissingKernelError, match=r"aten::hardsigmoid\.out"):
+        export(HardSigmoid().eval(), _example(), kernel_provider=provider)
+
+
+def test_compile_names_the_operator_no_kernel_implements(tmp_path):
+    torch.manual_seed(0)
+    path = tmp_path / "hardsigmoid.pt2"
+    torch.export.save(torch.export.export(HardSigmoid().eval(), _example(), strict=True), path)
+    with pytest.raises(SystemExit, match=r"aten::hardsigmoid\.out"):
+        _compile(path, tmp_path / "x.pte", "--helia-aot", "off")
+    assert not (tmp_path / "x.pte").exists()
+
+
+def test_the_same_model_unquantized_has_kernels_for_every_operator(tmp_path):
+    torch.manual_seed(0)
+    path = tmp_path / "hardsigmoid.pt2"
+    torch.export.save(torch.export.export(HardSigmoid().eval(), _example(), strict=True), path)
+    out = tmp_path / "float.pte"
+    assert _compile(path, out, "--no-quantize") == 0
+    assert set(load_sidecar(out)["operators"]["portable"]) <= _portable_kernels()
+
+
+def test_portable_kernels_listed_without_a_namespace_are_aten():
+    # functions.yaml lists some aten operators by schema with no namespace (bitwise_left_shift.Tensor_out).
+    kernels = _portable_kernels()
+    assert "aten::bitwise_left_shift.Tensor_out" in kernels
+    assert "dim_order_ops::_to_dim_order_copy.out" in kernels
+
+
+class AddFloat(torch.nn.Module):
+    def forward(self, x, y):
+        return x + y
+
+
+def test_the_select_list_names_every_portable_operator_the_program_calls(tmp_path):
+    from nsx_cortex_m import export
+
+    example = (ramp_tensor(-2, 2, (1, 8)), ramp_tensor(-1, 1, (1, 8)))
+    result = export(AddFloat().eval(), example, kernel_provider="ns", quantize_model=False)
+    assert "aten::add.out" in result.portable_fallback_ops
+    result.write_pte(tmp_path / "add.pte")
+    # The same list the sidecar records, which configures the firmware.
+    assert result.portable_select_ops_list == load_sidecar(tmp_path / "add.pte")["portable_select_ops_list"]
+
+
+def test_prim_ops_are_left_out_of_both_select_lists():
+    # The runtime registers prim ops itself; counting them in the select list would count them twice against
+    # MAX_KERNEL_NUM. Views lower to view_copy here, so the prim ops are added to a lowered program's table.
+    from executorch.exir.schema import Operator
+
+    from nsx_cortex_m import export
+    from nsx_cortex_m.export import _portable_operators
+    from nsx_cortex_m.manifest import build_manifest
+
+    example = (ramp_tensor(-2, 2, (1, 8)), ramp_tensor(-1, 1, (1, 8)))
+    result = export(AddFloat().eval(), example, kernel_provider="ns", quantize_model=False)
+    plan = result.executorch_program._emitter_output.program.execution_plan[0]
+    plan.operators += [Operator(name="executorch_prim::et_view", overload="default"),
+                       Operator(name="aten::sym_size", overload="int")]
+    manifest = build_manifest(result, result.executorch_program.buffer, "ns")
+    assert manifest["operators"]["portable"] == ["aten::add.out"]
+    portable = _portable_operators(result.executorch_program)
+    assert portable == ["aten::add.out"]
+    assert manifest["portable_select_ops_list"] == ",".join(portable)
