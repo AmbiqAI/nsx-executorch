@@ -197,7 +197,7 @@ result.write_pte("model.pte")
 
 **What gets delegated.** The partitioner runs on the quantized edge program before the NS passes, where each
 int8 operator is still `dequantize -> aten op -> quantize`. heliaAOT's PT2E front end
-(`helia_aot.converters.pt2e`, not yet in a heliaAOT release: AmbiqAI/helia-aot#984) decides support group by group and converts the partitions, so the
+(`helia_aot.converters.pt2e`, heliaAOT 1.14 and later) decides support group by group and converts the partitions, so the
 partitioner claims exactly what converts. In int8, that covers:
 
 - convolution, depthwise and transposed convolution;
@@ -270,10 +270,10 @@ provider is rejected, because heliaAOT modules link ns-cmsis-nn). List the gener
   lowering a float-boundary program to `HeliaAotBackend` directly is refused.
 - **Transposed convolution** needs `output_padding == 0`, `groups == 1` and no dilation.
 - **Profiling.** A delegate reports as one operator event (`HeliaAotBackend`).
-- **heliaAOT version.** The delegate needs heliaAOT's PT2E front end, which no heliaAOT release has yet
-  (AmbiqAI/helia-aot#984). Until one does, install heliaAOT from that branch: the `helia-aot` extra's
-  `helia-aot>=1.5,<2` installs a release without it, where `export(helia_aot=...)` fails at import and the
-  delegate tests skip. The generated modules need the heliaAOT version they were generated with.
+- **heliaAOT version.** The delegate needs heliaAOT's PT2E front end, first released in heliaAOT 1.14; the
+  `helia-aot` extra installs `helia-aot>=1.14,<1.15`, capped at the minor because the front end is provisional.
+  Without heliaAOT, `export(helia_aot=...)` fails at import and the delegate tests skip. The generated modules
+  need the heliaAOT version they were generated with.
 
 ## Source setup and validation
 

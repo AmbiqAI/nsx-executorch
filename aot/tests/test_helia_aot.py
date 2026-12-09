@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 import torch
 
-# The delegate needs heliaAOT's PT2E front end (no release has it yet: AmbiqAI/helia-aot#984); without it these
+# The delegate needs heliaAOT's PT2E front end (heliaAOT 1.14 and later); without it these
 # tests skip. test_helia_aot_runtime.py holds the ones that need no heliaAOT.
 pytest.importorskip("helia_aot.converters.pt2e")
 
