@@ -768,6 +768,31 @@ def test_a_model_with_structured_outputs_gets_its_test_case(tmp_path, ns_cmsis_n
     assert _run_test_case(cc, ns_root, ns_lib, compiled.module_dir, "structured", tmp_path) == 0
 
 
+class _PairInput(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = torch.nn.Conv2d(4, 4, 1)
+
+    def forward(self, pair):
+        a, b = pair
+        return torch.relu(self.conv(a) + b)
+
+
+def test_a_model_with_structured_inputs_gets_its_test_case(tmp_path, ns_cmsis_nn_lib):
+    cc, ns_root, ns_lib = ns_cmsis_nn_lib
+    import numpy as np
+
+    torch.manual_seed(0)
+    a, b = (torch.randn(1, 4, 4, 4).to(memory_format=torch.channels_last) for _ in range(2))
+    calibration = [((torch.randn_like(a), torch.randn_like(b)),) for _ in range(8)]
+    quantized = quantize(_PairInput().eval(), ((a, b),), kernel_provider="ns", calibration_samples=calibration)
+    # One test input per module input: the leaves of the model's inputs.
+    compiled = compile_model(quantized, None, _host_options(tmp_path / "modules"), name="pair", test_inputs=[a, b])
+    with np.load(compiled.golden_data) as golden:
+        assert sorted(golden.files) == ["input_0", "input_1", "output_0"]
+    assert _run_test_case(cc, ns_root, ns_lib, compiled.module_dir, "pair", tmp_path) == 0
+
+
 def test_the_generated_test_case_fails_on_wrong_expected_outputs(tmp_path, ns_cmsis_nn_lib, monkeypatch):
     from nsx_cortex_m.helia_aot import standalone
 

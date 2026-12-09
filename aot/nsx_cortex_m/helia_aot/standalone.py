@@ -248,11 +248,14 @@ def golden_arrays(
     codes = [spec.quantize(x) for spec, x in zip(inputs, test_inputs)]
     # The reference quantizes its inputs with the host's rounding, which differs from the target's near a tie
     # (IoTensor.quantize). Given the codes' own values, it quantizes them back to the same codes.
-    on_codes = tuple(spec.dequantize(q) for spec, q in zip(inputs, codes))
-    reference = export(quantized, on_codes, kernel_provider="ns").edge_module
+    on_codes = [spec.dequantize(q) for spec, q in zip(inputs, codes)]
+    # The module's inputs are the leaves of the model's inputs (a tuple, a dict), in order, and the reference module
+    # takes them in the model's structure.
+    args, kwargs = torch.utils._pytree.tree_unflatten(on_codes, quantized.call_spec.in_spec)
+    reference = export(quantized, args, kernel_provider="ns").edge_module
     # The reference module rebuilds the model's output structure (a dict, nested tuples); the module's outputs are
     # its leaves, in order.
-    expected = torch.utils._pytree.tree_leaves(reference(*on_codes))
+    expected = torch.utils._pytree.tree_leaves(reference(*args, **kwargs))
     arrays = {f"input_{i}": q.numpy() for i, q in enumerate(codes)}
     arrays.update({f"output_{i}": spec.quantize(y).numpy() for i, (spec, y) in enumerate(zip(outputs, expected))})
     return arrays
