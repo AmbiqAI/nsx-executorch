@@ -140,6 +140,15 @@ def test_cli_module_removes_the_pte_an_earlier_build_left_at_its_output(covered_
     assert "removed" in capsys.readouterr().err
 
 
+def test_cli_module_named_as_its_output_keeps_the_module(covered_pt2, tmp_path, capsys):
+    # -o out/net with --name net: the path a PTE would have is the module's own directory, which is not stale.
+    out = tmp_path / "out"
+    assert main(["compile", str(covered_pt2), "-o", str(out / "net"), "--platform", "apollo4p_evb",
+                 "--name", "net"]) == 0
+    assert (out / "net" / "nsx-module.yaml").is_file()
+    assert "removed" not in capsys.readouterr().err
+
+
 def test_cli_default_delegates_a_mixed_model(mixed_pt2, tmp_path, capsys):
     assert _compile(mixed_pt2, tmp_path) == 0
     manifest = load_sidecar(tmp_path / "out" / "model.pte")

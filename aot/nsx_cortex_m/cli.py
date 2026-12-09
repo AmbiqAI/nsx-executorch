@@ -213,7 +213,8 @@ def _compile_with_helia_aot(args, quantized, example, mode: str, output: Path) -
         # build could take it for this model.
         from .manifest import sidecar_path
 
-        stale = [path for path in (output, sidecar_path(output)) if path.exists()]
+        # Only files: with -o out/net and --name net, the output path is the module just written.
+        stale = [path for path in (output, sidecar_path(output)) if path.is_file()]
         for path in stale:
             path.unlink()
         if stale:
