@@ -4,6 +4,9 @@
 
 #include "am_mcu_apollo.h"
 #include "nsx_core.h"
+#if defined(NSX_EXECUTORCH_ENABLE_HELIA_AOT)
+#include "nsx_helia_aot.h"
+#endif
 #include <executorch/extension/data_loader/buffer_data_loader.h>
 #include <executorch/runtime/core/evalue.h>
 #include <executorch/runtime/core/event_tracer.h>
@@ -261,6 +264,12 @@ extern "C" void et_pal_emit_log_message(
 extern "C" void* et_pal_allocate(std::size_t) { return nullptr; }
 extern "C" void et_pal_free(void*) {}
 
+#if defined(NSX_EXECUTORCH_ENABLE_HELIA_AOT)
+namespace nsx::executorch::detail {
+void register_helia_aot_backend();  // src/helia_aot_backend.cpp
+}  // namespace nsx::executorch::detail
+#endif
+
 namespace nsx::executorch {
 
 RunResult run_once_profiled(
@@ -300,6 +309,9 @@ RunResult run_once_profiled(
 #endif
 
   ::executorch::runtime::runtime_init();
+#if defined(NSX_EXECUTORCH_ENABLE_HELIA_AOT)
+  detail::register_helia_aot_backend();
+#endif
   BufferDataLoader loader(program_data, program_size);
 #if defined(NSX_EXECUTORCH_VERIFY_PROGRAM)
   // NSX_EXECUTORCH_ENABLE_PROGRAM_VERIFICATION builds the flatbuffer
@@ -358,6 +370,13 @@ RunResult run_once_profiled(
   auto method_result = program.load_method(
       *method_name_result, &memory_manager, profiled ? &event_tracer : nullptr);
   if (!method_result.ok()) {
+#if defined(NSX_EXECUTORCH_ENABLE_HELIA_AOT)
+    // Modules register from constructors, before anything can report that the
+    // registry was full, and logging is compiled out: say so here instead.
+    if (nsx_helia_aot_dropped() > 0) {
+      return fail(Stage::kHeliaAotRegistryFull, method_result.error(), 0, 0, planned_bytes);
+    }
+#endif
     return fail(Stage::kLoadMethod, method_result.error(), 0, 0, planned_bytes);
   }
   Method method = std::move(*method_result);
@@ -435,6 +454,7 @@ const char* stage_name(Stage stage) {
     case Stage::kExecute: return "execute";
     case Stage::kOutput: return "output";
     case Stage::kProfilingUnavailable: return "profiling_unavailable";
+    case Stage::kHeliaAotRegistryFull: return "helia_aot_registry_full";
   }
   return "unknown";
 }
