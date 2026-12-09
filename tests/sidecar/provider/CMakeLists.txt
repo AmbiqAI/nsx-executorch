@@ -6,9 +6,13 @@
 #   cmake -S tests/sidecar/provider -B <build> -DSIDECARS=<model>.pte.json
 #
 # Prints "provider=<value>". tests/sidecar/test_sidecar.cmake configures it
-# more than once.
+# more than once. -DPOLICY_VERSION=<version> includes the helper with that
+# version's policies, as an app with an older cmake_minimum_required does.
 cmake_minimum_required(VERSION 3.24)
 project(nsx_executorch_sidecar_provider LANGUAGES NONE)
+if(DEFINED POLICY_VERSION)
+  cmake_policy(VERSION ${POLICY_VERSION})
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../../cmake/nsx_executorch_sidecar.cmake")
 

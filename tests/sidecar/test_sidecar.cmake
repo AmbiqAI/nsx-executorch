@@ -310,6 +310,9 @@ expect(provider.explicit_arm_after_default "${explicit_arm_provider}" error)
 # auto given by hand is the default: the sidecars choose.
 configure_provider(explicit_auto explicit_auto "-DSIDECARS=${WORK}/wants_ns.pte.json" -DNSX_EXECUTORCH_CMSIS_NN_PROVIDER=auto)
 expect(provider.explicit_auto "${explicit_auto_provider}" ns)
+# Included under CMP0126 OLD, creating the cache entry must not drop the ns the sidecars selected.
+configure_provider(old_policy old_policy "-DSIDECARS=${WORK}/wants_ns.pte.json" -DPOLICY_VERSION=3.20)
+expect(provider.old_policy "${old_policy_provider}" ns)
 
 get_property(_failures GLOBAL PROPERTY sidecar_test_failures)
 list(LENGTH _failures _count)

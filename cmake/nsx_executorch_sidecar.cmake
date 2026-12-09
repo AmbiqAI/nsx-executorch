@@ -67,10 +67,20 @@ endfunction()
 # needs it; here what is still auto becomes arm, for the rest of nsx-executorch.
 # A provider someone chose (-D, the cache editor, a variable in the app) is arm
 # or ns and is never switched.
+#
+# A macro runs with the policies of the scope that included this file, so
+# under CMP0126 OLD (an app whose cmake_minimum_required is before 3.21)
+# creating the cache entry removes the normal variable of the same name: the ns
+# that nsx_executorch_configure_from_sidecars() set. Keep it across.
 macro(nsx_executorch_default_provider)
+  set(_nsx_executorch_provider "${NSX_EXECUTORCH_CMSIS_NN_PROVIDER}")
   set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER "auto" CACHE STRING
       "CMSIS-NN provider consumed by stock ExecuTorch: arm or ns; auto lets the PTE sidecars choose, arm otherwise")
   set_property(CACHE NSX_EXECUTORCH_CMSIS_NN_PROVIDER PROPERTY STRINGS auto arm ns)
+  if(NOT _nsx_executorch_provider STREQUAL "")
+    set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER "${_nsx_executorch_provider}")
+  endif()
+  unset(_nsx_executorch_provider)
   if(NSX_EXECUTORCH_CMSIS_NN_PROVIDER STREQUAL "auto")
     set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER arm)
   endif()
