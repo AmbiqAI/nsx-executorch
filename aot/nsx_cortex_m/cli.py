@@ -103,8 +103,8 @@ def _calibration(spec: str, example: tuple) -> list[tuple]:
 def _helia_aot_unusable() -> "str | None":
     """Why heliaAOT cannot compile PyTorch models here, or None when it can.
 
-    helia-torch converts through heliaAOT's PT2E front end (helia_aot.converters.pt2e), which no heliaAOT
-    release has yet (AmbiqAI/helia-aot#984): a heliaAOT without it is installed but cannot be used.
+    helia-torch converts through heliaAOT's PT2E front end (helia_aot.converters.pt2e), first released in
+    heliaAOT 1.14: an older heliaAOT is installed but cannot be used.
     """
     import importlib.util
 
@@ -112,8 +112,8 @@ def _helia_aot_unusable() -> "str | None":
         return "heliaAOT is not installed"
     if importlib.util.find_spec("helia_aot.converters.pt2e") is None:
         return (
-            "the installed heliaAOT has no PyTorch front end, which no heliaAOT release has yet "
-            "(install heliaAOT from AmbiqAI/helia-aot#984)"
+            "the installed heliaAOT has no PyTorch front end, which heliaAOT 1.14 added "
+            "(install the helia-aot extra: helia-torch[helia-aot])"
         )
     return None
 

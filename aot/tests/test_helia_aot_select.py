@@ -13,8 +13,7 @@ import json
 import pytest
 import torch
 
-# helia-torch converts through heliaAOT's PT2E front end, which no heliaAOT release has yet
-# (AmbiqAI/helia-aot#984); without it these tests skip.
+# helia-torch converts through heliaAOT's PT2E front end (heliaAOT 1.14 and later); without it these tests skip.
 pytest.importorskip("helia_aot.converters.pt2e")
 
 from nsx_cortex_m import quantize  # noqa: E402
