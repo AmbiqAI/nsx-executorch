@@ -110,7 +110,11 @@ def _helia_aot_unusable() -> "str | None":
 
     if importlib.util.find_spec("helia_aot") is None:
         return "heliaAOT is not installed"
-    if importlib.util.find_spec("helia_aot.converters.pt2e") is None:
+    try:
+        front_end = importlib.util.find_spec("helia_aot.converters.pt2e")
+    except ModuleNotFoundError:  # no helia_aot.converters either
+        front_end = None
+    if front_end is None:
         return (
             "the installed heliaAOT has no PyTorch front end, which heliaAOT 1.14 added "
             "(install the helia-aot extra: helia-torch[helia-aot])"

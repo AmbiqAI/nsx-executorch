@@ -192,12 +192,19 @@ def test_cli_without_helia_aot_installed(covered_pt2, tmp_path, monkeypatch, cap
         _compile(covered_pt2, tmp_path, "--helia-aot", "module")
 
 
-def test_cli_with_a_helia_aot_that_has_no_pytorch_front_end(covered_pt2, tmp_path, monkeypatch, capsys):
-    # A released heliaAOT is importable but has no helia_aot.converters.pt2e: auto must fall back to the cortex_m
-    # kernels as it does without heliaAOT, not fail on the import.
+def _no_converters(name):
+    # What find_spec does for a submodule whose parent package is missing: it imports the parent, and raises.
+    raise ModuleNotFoundError(f"No module named {name.rpartition('.')[0]!r}")
+
+
+@pytest.mark.parametrize("missing", [lambda name: None, _no_converters], ids=["no_pt2e", "no_converters"])
+def test_cli_with_a_helia_aot_that_has_no_pytorch_front_end(missing, covered_pt2, tmp_path, monkeypatch, capsys):
+    # A heliaAOT before 1.14 is importable but has no helia_aot.converters.pt2e (or no helia_aot.converters at all):
+    # auto must fall back to the cortex_m kernels as it does without heliaAOT, not fail on the import.
     real = importlib.util.find_spec
     monkeypatch.setattr(
-        importlib.util, "find_spec", lambda name, *a: None if name == "helia_aot.converters.pt2e" else real(name, *a)
+        importlib.util, "find_spec",
+        lambda name, *a: missing(name) if name == "helia_aot.converters.pt2e" else real(name, *a),
     )
     assert _compile(covered_pt2, tmp_path) == 0
     assert not load_sidecar(tmp_path / "out" / "model.pte")["requires_helia_aot"]
