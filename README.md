@@ -167,10 +167,11 @@ outputs. That halves the weights and activations; the portable kernels do each h
 float32, so expect no speed-up (not measured on a board). heliaCORE has float32 and float16 kernels, and
 heliaAOT compiles float LiteRT models to them, but heliaAOT's PyTorch front end imports only quantized int8
 programs, so a PTE built this way does not use them. `--calibrate`, `--int8-io`, `--helia-aot module` /
-`delegate` and heliaAOT's `--test-case`, `--name` and `--debug-program` need an int8 model and are refused; an
-already-quantized `.pt2` lowers as usual. Build firmware that runs such a model with
-`NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF`: the default builds the portable kernels for quantized graphs,
-whose values are always finite. A model that draws random numbers in `forward` (`torch.rand`, `torch.randn`,
+`delegate` and heliaAOT's `--test-case`, `--name`, `--platform`, `--helia-aot-dir` and `--debug-program` need an
+int8 model and are refused; an already-quantized `.pt2` lowers as usual. Build firmware that runs such a model
+with `NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF`: the default builds the portable kernels for quantized graphs,
+whose values are always finite. The CLI prints a note saying so, the Python API warns (`RelaxedMathWarning`),
+and the sidecar records `requires_strict_float: true`. A model that draws random numbers in `forward` (`torch.rand`, `torch.randn`,
 dropout in training mode) calls `aten::rand.out`, `aten::randn.out` or `aten::native_dropout.out`, whose portable
 kernels need `std::random_device`: firmware for it must be built with `arm-none-eabi-gcc`, because ATfE's
 bare-metal libc++ has none and an ATfE build refuses them (see Toolchains). The export keeps them, warns
@@ -180,7 +181,9 @@ A PTE build writes `model.pte` plus a `model.pte.json` sidecar (schema
 `nsx-executorch.pte-manifest/1`), SHA-256-bound to that exact PTE. The
 sidecar records everything a target build needs to register the right
 kernels and size its memory: kernel provider, `requires_ns_ops`, the
-portable select-ops list, the planned arena size, and per-tensor I/O sizes.
+portable select-ops list, `requires_strict_float` (a float program, whose
+portable kernels need `NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF`), the
+planned arena size, and per-tensor I/O sizes.
 Consumers verify the hash and self-configure — helia-profiler reads it
 automatically, so a profiling config reduces to the model path, this
 checkout's path, and a board. The compile step also prints a lowering
@@ -189,7 +192,10 @@ the standard float kernels and typically dominates per-op cost on target.
 Export refuses (`MissingKernelError`) a program that calls an operator no
 kernel implements: not a `cortex_m`/`cortex_m_ns` kernel, a portable kernel
 or a prim op. That PTE would otherwise fail at firmware configure or at
-Method load. An int8 `hardsigmoid` the Cortex-M passes cannot fold into a
+Method load. The portable kernels are those of the firmware's pinned
+ExecuTorch (`external/executorch`) when that source tree is checked out, and
+otherwise those of the installed ExecuTorch package; with neither, export
+warns (`KernelCatalogWarning`) that it could not check. An int8 `hardsigmoid` the Cortex-M passes cannot fold into a
 preceding convolution, linear or max pool is such an operator, as is a
 standalone `hardswish` with the arm provider.
 

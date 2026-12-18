@@ -6,6 +6,7 @@
 # supported .pt2 flavors: a float32 program is quantized here (--calibrate),
 # an already-INT8 program is lowered as-is and rejects --calibrate.
 
+import importlib
 import re
 
 import pytest
@@ -212,6 +213,8 @@ def test_compile_no_quantize_lowers_a_float_model_on_portable_kernels(tmp_path, 
         (("--helia-aot", "delegate"), "--helia-aot delegate"),
         (("--test-case",), "--test-case"),
         (("--name", "kws"), "--name"),
+        (("--platform", "apollo510_evb"), "--platform"),
+        (("--helia-aot-dir", "modules"), "--helia-aot-dir"),
         (("--debug-program",), "--debug-program"),
     ],
 )
@@ -365,3 +368,66 @@ def test_the_gcc_only_operators_are_the_ones_the_atfe_build_refuses():
     guard = re.search(r'NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST MATCHES\s+"aten::\(([a-z_|]+)\)', cmake)
     assert guard, "the ATfE guard on the portable select list moved"
     assert {f"aten::{name}.out" for name in guard.group(1).split("|")} == GCC_ONLY_PORTABLE_OPS
+
+
+def test_a_float_program_is_marked_for_strict_float_kernels(tmp_path):
+    # Firmware builds the portable kernels with relaxed math by default, which assumes finite values: a float
+    # program says so in a warning and in its sidecar, so a build configured from sidecars can act on it.
+    from nsx_cortex_m import export, RelaxedMathWarning
+    from nsx_cortex_m.manifest import build_manifest
+
+    example = (ramp_tensor(-2, 2, (1, 8)), ramp_tensor(-1, 1, (1, 8)))
+    with pytest.warns(RelaxedMathWarning, match="NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF"):
+        result = export(AddFloat().eval(), example, quantize_model=False)
+    assert result.quantized is False
+    assert build_manifest(result, result.executorch_program.buffer, "ns")["requires_strict_float"] is True
+
+
+def test_an_int8_program_is_not_marked_for_strict_float_kernels(int8_pt2, tmp_path, recwarn):
+    from nsx_cortex_m import RelaxedMathWarning
+
+    out = tmp_path / "int8.pte"
+    assert main(["compile", str(int8_pt2), "-o", str(out)]) == 0
+    assert load_sidecar(out)["requires_strict_float"] is False
+    assert not [w for w in recwarn if issubclass(w.category, RelaxedMathWarning)]
+
+
+def test_compile_no_quantize_gives_the_relaxed_math_advice_once(float_pt2, tmp_path, capsys, recwarn):
+    from nsx_cortex_m import RelaxedMathWarning
+
+    out = tmp_path / "float.pte"
+    assert main(["compile", str(float_pt2), "-o", str(out), "--no-quantize"]) == 0
+    assert capsys.readouterr().err.count("NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF") == 1
+    assert not [w for w in recwarn if issubclass(w.category, RelaxedMathWarning)]
+    assert load_sidecar(out)["requires_strict_float"] is True
+
+
+def test_the_kernel_check_reads_the_firmwares_pinned_catalog_first(tmp_path, monkeypatch):
+    # The firmware builds external/executorch: its catalog, when the source tree is here, decides what has a kernel.
+    from nsx_cortex_m import export, MissingKernelError
+    export_module = importlib.import_module("nsx_cortex_m.export")  # the package's export is the function
+
+    pinned = tmp_path / "functions.yaml"
+    pinned.write_text("- op: mul.out\n")  # no add.out
+    monkeypatch.setattr(export_module, "_pinned_catalog", lambda: pinned)
+    example = (ramp_tensor(-2, 2, (1, 8)), ramp_tensor(-1, 1, (1, 8)))
+    export_module._portable_kernels.cache_clear()  # the catalog is read once per process
+    try:
+        with pytest.raises(MissingKernelError, match=r"aten::add\.out"):
+            export(AddFloat().eval(), example, quantize_model=False)
+    finally:
+        export_module._portable_kernels.cache_clear()
+
+
+def test_the_kernel_check_warns_when_it_has_no_catalog(tmp_path, monkeypatch):
+    from nsx_cortex_m import export, KernelCatalogWarning
+    export_module = importlib.import_module("nsx_cortex_m.export")  # the package's export is the function
+
+    monkeypatch.setattr(export_module, "_catalog_text", lambda: None)
+    example = (ramp_tensor(-2, 2, (1, 8)), ramp_tensor(-1, 1, (1, 8)))
+    export_module._portable_kernels.cache_clear()  # the catalog is read once per process
+    try:
+        with pytest.warns(KernelCatalogWarning, match="were not checked"):
+            export(AddFloat().eval(), example, quantize_model=False)
+    finally:
+        export_module._portable_kernels.cache_clear()

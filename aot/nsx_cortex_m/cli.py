@@ -341,6 +341,8 @@ def _compile_unquantized(args: argparse.Namespace, exported, example) -> int:
             # heliaAOT's own outputs, which a float model does not get.
             ("--test-case", args.test_case is not None),
             ("--name", args.name is not None),
+            ("--platform", args.platform is not None),
+            ("--helia-aot-dir", args.helia_aot_dir is not None),
             ("--debug-program", args.debug_program),
         )
         if given
@@ -350,7 +352,13 @@ def _compile_unquantized(args: argparse.Namespace, exported, example) -> int:
             f"{args.model} is a float model and --no-quantize keeps it that way, but "
             f"{', '.join(needs_int8)} needs an int8 model (heliaAOT's PyTorch front end imports quantized int8 programs only)."
         )
-    result = export(exported, example, kernel_provider=args.provider, quantize_model=False)
+    import warnings
+
+    from .export import RelaxedMathWarning
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RelaxedMathWarning)  # _write_pte prints the same advice as a note
+        result = export(exported, example, kernel_provider=args.provider, quantize_model=False)
     _write_pte(result, args.output or args.model.with_suffix(".pte"), args.provider, quantized=False)
     return 0
 

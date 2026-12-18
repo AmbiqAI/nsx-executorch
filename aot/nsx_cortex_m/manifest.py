@@ -104,6 +104,9 @@ def build_manifest(result: Any, pte_bytes: bytes, kernel_provider: str) -> dict[
         "pte_byte_size": len(pte_bytes),
         "kernel_provider": kernel_provider,
         "requires_ns_ops": bool(by_class["ns"]),
+        # A float program computes in its own dtype on the portable kernels: build them with
+        # NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF, whose default relaxed math assumes finite values.
+        "requires_strict_float": not getattr(result, "quantized", True),
         "portable_select_ops_list": ",".join(by_class["portable"]),
         "planned_arena_size": planned,
         "inputs": [_tensor_facts(plan.values[index]) for index in plan.inputs],

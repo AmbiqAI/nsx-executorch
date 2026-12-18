@@ -18,6 +18,7 @@ import functools
 import re
 import warnings
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import torch
@@ -40,15 +41,40 @@ class MissingKernelError(ValueError):
     """The lowered program calls an operator that no kernel the firmware can register implements."""
 
 
-@functools.lru_cache(maxsize=1)
-def _portable_kernels() -> "frozenset[str] | None":
-    """The operators ExecuTorch's portable kernel library implements, from its functions.yaml; None when the
-    installed ExecuTorch does not ship it."""
+class KernelCatalogWarning(UserWarning):
+    """No portable kernel catalog was found, so export() could not check the program's operators."""
+
+
+class RelaxedMathWarning(UserWarning):
+    """A float program runs on the portable kernels, which firmware builds with relaxed math by default."""
+
+
+def _pinned_catalog() -> Path:
+    """functions.yaml of the ExecuTorch the firmware builds (the external/executorch submodule), when this package
+    runs from an nsx-executorch checkout."""
+    return Path(__file__).resolve().parents[2] / "external" / "executorch" / "kernels" / "portable" / "functions.yaml"
+
+
+def _catalog_text() -> "str | None":
+    """The portable kernel catalog: the firmware's pinned one when its source tree is here, else the installed
+    ExecuTorch's; None when there is neither."""
+    pinned = _pinned_catalog()
+    if pinned.is_file():
+        return pinned.read_text()
     from importlib.resources import files
 
     try:
-        text = (files("executorch") / "kernels" / "portable" / "functions.yaml").read_text()
+        return (files("executorch") / "kernels" / "portable" / "functions.yaml").read_text()
     except (FileNotFoundError, ModuleNotFoundError):
+        return None
+
+
+@functools.lru_cache(maxsize=1)
+def _portable_kernels() -> "frozenset[str] | None":
+    """The operators ExecuTorch's portable kernel library implements, from its functions.yaml (see _catalog_text);
+    None when no catalog is found."""
+    text = _catalog_text()
+    if text is None:
         return None
     aten = {f"aten::{name}" for name in re.findall(r"^- op: (\S+)$", text, flags=re.MULTILINE)}
     # Others are listed by schema, with their namespace, or without one for an aten operator
@@ -94,6 +120,13 @@ def _check_kernels(executorch_program) -> None:
     operators are the CMSIS-NN kernels'; everything else must be a portable kernel or a prim op."""
     portable = _portable_kernels()
     if portable is None:
+        warnings.warn(
+            "no portable kernel catalog (kernels/portable/functions.yaml) was found in external/executorch or the "
+            "installed ExecuTorch, so the program's operators were not checked against the kernels the firmware "
+            "has: an operator with no kernel would fail at firmware configure or at Method load instead.",
+            KernelCatalogWarning,
+            stacklevel=3,
+        )
         return
     missing = [name for name in _portable_operators(executorch_program) if name not in portable]
     if missing:
@@ -124,6 +157,9 @@ class ExportResult:
     # {"inputs": {idx: (scale, zp, qmin, qmax, dtype)}, "outputs": {...}}.
     # Empty when the method keeps the float32 boundary.
     io_qparams: dict = field(default_factory=dict)
+    # False for a float program lowered unquantized (quantize_model=False): it computes in its own dtype on the
+    # portable kernels, which need NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF (the sidecar's requires_strict_float).
+    quantized: bool = True
 
     @property
     def portable_select_ops_list(self) -> str:
@@ -337,12 +373,20 @@ def _lower_float(exported, kernel_provider) -> ExportResult:
     _check_kernels(executorch_program)
     portable_ops = _portable_operators(executorch_program)
     _warn_gcc_only(portable_ops)
+    warnings.warn(
+        "the program is not quantized, so every operator runs on the portable kernels in the model's own dtype. "
+        "Build its firmware with NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF: the default relaxed math assumes "
+        "finite values, and NaN, infinities or log(0) would give wrong results.",
+        RelaxedMathWarning,
+        stacklevel=3,
+    )
     return ExportResult(
         executorch_program=executorch_program,
         edge_ops=edge_ops,
         portable_fallback_ops=portable_ops,
         edge_module=edge_module,
         kernel_provider=kernel_provider,
+        quantized=False,
     )
 
 
