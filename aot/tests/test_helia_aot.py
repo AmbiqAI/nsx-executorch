@@ -756,6 +756,42 @@ def test_a_rejected_rebuild_keeps_the_last_good_golden_data(tmp_path):
     assert not list(tmp_path.glob(".m_golden.*")), "no staged copy is left"
 
 
+def test_helia_aot_reads_the_golden_data_under_its_final_name(tmp_path, monkeypatch):
+    # heliaAOT's HTML report and the configuration it saves name test.golden_data: a staged, deleted path would
+    # make that configuration unusable and the report differ between identical rebuilds.
+    import numpy as np
+
+    from nsx_cortex_m.helia_aot import standalone
+
+    seen = []
+    real = standalone.generate_module
+
+    def recording(air, options, name, source, **kwargs):
+        seen.append(Path(options.extra["test"]["golden_data"]))
+        return real(air, options, name, source, **kwargs)
+
+    monkeypatch.setattr(standalone, "generate_module", recording)
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    for _ in range(2):  # a first build, then a rebuild over it
+        compiled = compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=inputs)
+    assert seen == [compiled.golden_data, compiled.golden_data] == [tmp_path / "m_golden.npz"] * 2
+    with np.load(compiled.golden_data) as golden:
+        assert sorted(golden.files) == ["input_0", "output_0"]
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith((".", "m_golden"))) == ["m_golden.npz"]
+
+
+def test_the_golden_data_file_follows_the_umask(tmp_path):
+    model, inputs = CASES["conv3x3_relu"]
+    old = os.umask(0o022)
+    try:
+        compiled = compile_model(_quantized(model, inputs), None, _host_options(tmp_path), name="m",
+                                 test_inputs=inputs)
+    finally:
+        os.umask(old)
+    assert compiled.golden_data.stat().st_mode & 0o777 == 0o644
+
+
 # The last two are the operators whose reference kernels round a step differently from the device's.
 @pytest.mark.parametrize("name", ["kws_ds_cnn", "mul", "layer_scale", "avg_pool", "mean_channels_last"])
 def test_the_generated_test_case_passes_on_host(name, tmp_path, ns_cmsis_nn_lib):

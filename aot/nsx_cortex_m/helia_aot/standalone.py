@@ -313,28 +313,35 @@ def _compile_quantized(
         test_inputs = test_inputs()
     source = save_program(quantized, options)  # the whole program: partition 0 of its file
     name = name or module_name_for(source, options.module_prefix)
-    golden_data = staged = None
+    golden_data = kept = None
     if test_inputs is not None:
         arrays = golden_arrays(quantized, program.inputs, program.outputs, test_inputs)
         out_dir = Path(options.output_dir).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         golden_data = out_dir / f"{name}_golden.npz"
-        # heliaAOT reads a staged copy; <name>_golden.npz is replaced only once the module that embeds it is
-        # written, so a rebuild heliaAOT rejects leaves the last good module's golden data alongside that module.
-        fd, staged_path = tempfile.mkstemp(prefix=f".{name}_golden.", suffix=".npz", dir=out_dir)
-        os.close(fd)
-        staged = Path(staged_path)
-        np.savez(staged, **arrays)
-        test = {**options.extra.get("test", {}), "enabled": True, "golden_data": staged}
+        # heliaAOT reads the golden data under its final name, which its report and saved configuration show. The
+        # last good module's file is moved aside first and put back if heliaAOT rejects this build, so a failed
+        # rebuild leaves that module's golden data alongside it.
+        if golden_data.exists():
+            kept = Path(tempfile.mkdtemp(prefix=f".{name}_golden.", dir=out_dir)) / golden_data.name
+            os.replace(golden_data, kept)
+        test = {**options.extra.get("test", {}), "enabled": True, "golden_data": golden_data}
         options = replace(options, extra={**options.extra, "test": test})
     try:
+        if golden_data is not None:
+            np.savez(golden_data, **arrays)
         module_dir = generate_module(program.air, options, name, source, executorch_registration=False)
         compiled = CompiledModel(name=name, module_dir=module_dir, inputs=program.inputs, outputs=program.outputs,
                                  air=program.air, golden_data=golden_data)
         compiled.write_manifest()
-        if staged is not None:
-            os.replace(staged, golden_data)
+    except BaseException:
+        if kept is not None:
+            os.replace(kept, golden_data)
+        elif golden_data is not None:
+            golden_data.unlink(missing_ok=True)
+        raise
     finally:
-        if staged is not None:
-            staged.unlink(missing_ok=True)
+        if kept is not None:
+            kept.unlink(missing_ok=True)
+            kept.parent.rmdir()
     return compiled
