@@ -151,6 +151,17 @@ def _delegated(quantized, inputs, out_dir: Path, platform="apollo4p_evb"):
     return export(quantized, inputs, kernel_provider="ns", target_config=TARGET, helia_aot=opts)
 
 
+def test_a_module_name_too_long_for_the_runtime_leaves_no_module_behind(tmp_path):
+    # The runtime reads names of up to 63 bytes. <prefix>_<10-hex digest>_<partition> passes 63 at a 50-byte prefix:
+    # the export fails, and does so before heliaAOT writes the module.
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    opts = HeliaAotOptions(output_dir=tmp_path, platform="apollo4p_evb", module_prefix="p" * 60)
+    with pytest.raises(Exception, match="shorter module_prefix"):
+        export(quantized, inputs, kernel_provider="ns", target_config=TARGET, helia_aot=opts)
+    assert not [p for p in tmp_path.iterdir() if p.is_dir()], "no module directory is left"
+
+
 def _boundaries(result):
     """(input quantize nodes in input order, output dequantize nodes in output order) of a delegated program."""
     ep = result.executorch_program.exported_program()
