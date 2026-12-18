@@ -16,6 +16,7 @@
 
 import functools
 import re
+import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
@@ -67,6 +68,24 @@ def _portable_operators(executorch_program) -> list[str]:
     plan = executorch_program._emitter_output.program.execution_plan[0]
     names = {op.name + (f".{op.overload}" if op.overload else "") for op in plan.operators}
     return sorted(name for name in names if classify_operator(name) == "portable")
+
+
+class GccOnlyKernelWarning(UserWarning):
+    """The program calls portable kernels that only an arm-none-eabi-gcc firmware build provides."""
+
+
+def _warn_gcc_only(portable_ops: Sequence[str]) -> None:
+    from .manifest import GCC_ONLY_PORTABLE_OPS
+
+    needed = sorted(set(portable_ops) & GCC_ONLY_PORTABLE_OPS)
+    if needed:
+        warnings.warn(
+            f"the program calls {', '.join(needed)}, whose portable kernels need std::random_device: build the "
+            "firmware with arm-none-eabi-gcc. An ATfE build has no std::random_device on bare metal and refuses "
+            "them in NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST.",
+            GccOnlyKernelWarning,
+            stacklevel=3,
+        )
 
 
 def _check_kernels(executorch_program) -> None:
@@ -316,10 +335,12 @@ def _lower_float(exported, kernel_provider) -> ExportResult:
     edge_module = edge_manager.exported_program().module()
     executorch_program = edge_manager.to_executorch()
     _check_kernels(executorch_program)
+    portable_ops = _portable_operators(executorch_program)
+    _warn_gcc_only(portable_ops)
     return ExportResult(
         executorch_program=executorch_program,
         edge_ops=edge_ops,
-        portable_fallback_ops=_portable_operators(executorch_program),
+        portable_fallback_ops=portable_ops,
         edge_module=edge_module,
         kernel_provider=kernel_provider,
     )
@@ -387,10 +408,12 @@ def _lower_edge(final_export, edge_manager, kernel_provider, target_config, int8
 
     executorch_program = edge_manager.to_executorch()
     _check_kernels(executorch_program)
+    portable_ops = _portable_operators(executorch_program)
+    _warn_gcc_only(portable_ops)
     return ExportResult(
         executorch_program=executorch_program,
         edge_ops=edge_ops,
-        portable_fallback_ops=_portable_operators(executorch_program),
+        portable_fallback_ops=portable_ops,
         edge_module=edge_module,
         kernel_provider=kernel_provider,
         io_qparams=io_qparams,

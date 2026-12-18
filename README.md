@@ -170,7 +170,11 @@ programs, so a PTE built this way does not use them. `--calibrate`, `--int8-io`,
 `delegate` and heliaAOT's `--test-case`, `--name` and `--debug-program` need an int8 model and are refused; an
 already-quantized `.pt2` lowers as usual. Build firmware that runs such a model with
 `NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF`: the default builds the portable kernels for quantized graphs,
-whose values are always finite.
+whose values are always finite. A model that draws random numbers in `forward` (`torch.rand`, `torch.randn`,
+dropout in training mode) calls `aten::rand.out`, `aten::randn.out` or `aten::native_dropout.out`, whose portable
+kernels need `std::random_device`: firmware for it must be built with `arm-none-eabi-gcc`, because ATfE's
+bare-metal libc++ has none and an ATfE build refuses them (see Toolchains). The export keeps them, warns
+(`GccOnlyKernelWarning`), and the lowering report says so.
 
 A PTE build writes `model.pte` plus a `model.pte.json` sidecar (schema
 `nsx-executorch.pte-manifest/1`), SHA-256-bound to that exact PTE. The

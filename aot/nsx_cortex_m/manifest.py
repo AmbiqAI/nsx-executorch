@@ -64,6 +64,11 @@ def _tensor_facts(value: Any) -> dict[str, Any]:
 # Operators the runtime registers itself (kernels/prim_ops/register_prim_ops.cpp), beside executorch_prim::*.
 PRIM_OPS = frozenset({"aten::sym_size.int", "aten::sym_numel", "aten::_local_scalar_dense"})
 
+# Portable kernels that construct a std::random_device, which ATfE's bare-metal libc++ does not provide: an ATfE
+# firmware build refuses them in its portable select list (the Clang block at the end of CMakeLists.txt), so a
+# program that calls them needs firmware built with arm-none-eabi-gcc.
+GCC_ONLY_PORTABLE_OPS = frozenset({"aten::rand.out", "aten::randn.out", "aten::native_dropout.out"})
+
 
 def classify_operator(name: str) -> str:
     """Kernel class for one serialized operator name: "stock" and "ns" are the CMSIS-NN kernels, "prim" the
@@ -182,6 +187,12 @@ def lowering_report(manifest: dict[str, Any]) -> str:
         lines.append(
             f"  [PORTABLE   ] {name}  <- runs on the standard float kernels; "
             "expect a large per-op penalty"
+        )
+    gcc_only = sorted(set(ops["portable"]) & GCC_ONLY_PORTABLE_OPS)
+    if gcc_only:
+        lines.append(
+            f"{', '.join(gcc_only)} need std::random_device: build the firmware with arm-none-eabi-gcc "
+            "(an ATfE build refuses them)"
         )
     if not ops["portable"]:
         lines.append("no portable fallbacks: every operator runs on int8 CMSIS-NN kernels")

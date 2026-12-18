@@ -6,6 +6,8 @@
 # supported .pt2 flavors: a float32 program is quantized here (--calibrate),
 # an already-INT8 program is lowered as-is and rejects --calibrate.
 
+import re
+
 import pytest
 import torch
 from ns_tester import ramp_tensor
@@ -309,3 +311,57 @@ def test_prim_ops_are_left_out_of_both_select_lists():
     portable = _portable_operators(result.executorch_program)
     assert portable == ["aten::add.out"]
     assert manifest["portable_select_ops_list"] == ",".join(portable)
+
+
+class _Noise(torch.nn.Module):
+    def __init__(self, kind):
+        super().__init__()
+        self.kind = kind
+
+    def forward(self, x):
+        if self.kind == "rand":
+            return x + torch.rand(x.shape)
+        if self.kind == "randn":
+            return x + torch.randn(x.shape)
+        return torch.nn.functional.dropout(x, 0.5, training=True)
+
+
+@pytest.mark.parametrize("kind, operator", [("rand", "aten::rand.out"), ("randn", "aten::randn.out"),
+                                            ("dropout", "aten::native_dropout.out")])
+def test_a_random_operator_is_kept_for_gcc_and_named_as_gcc_only(kind, operator, tmp_path):
+    # Their portable kernels need std::random_device, which ATfE's bare-metal libc++ lacks: an ATfE firmware build
+    # refuses them, a GCC build registers them. The export keeps them and says so.
+    from nsx_cortex_m import export
+    from nsx_cortex_m.export import GccOnlyKernelWarning
+    from nsx_cortex_m.manifest import build_manifest, lowering_report
+
+    with pytest.warns(GccOnlyKernelWarning, match=re.escape(operator) + ".*arm-none-eabi-gcc"):
+        result = export(_Noise(kind), (ramp_tensor(-1, 1, (1, 8)),), quantize_model=False)
+    assert operator in result.portable_fallback_ops
+    manifest = build_manifest(result, result.executorch_program.buffer, "ns")
+    assert operator in manifest["portable_select_ops_list"].split(",")
+    assert "arm-none-eabi-gcc" in lowering_report(manifest)
+
+
+def test_a_program_without_random_operators_has_no_gcc_note(recwarn):
+    from nsx_cortex_m import export
+    from nsx_cortex_m.export import GccOnlyKernelWarning
+    from nsx_cortex_m.manifest import build_manifest, lowering_report
+
+    example = (ramp_tensor(-2, 2, (1, 8)), ramp_tensor(-1, 1, (1, 8)))
+    result = export(AddFloat().eval(), example, quantize_model=False)
+    assert not [w for w in recwarn if issubclass(w.category, GccOnlyKernelWarning)]
+    manifest = build_manifest(result, result.executorch_program.buffer, "ns")
+    assert "arm-none-eabi-gcc" not in lowering_report(manifest)
+
+
+def test_the_gcc_only_operators_are_the_ones_the_atfe_build_refuses():
+    # The ATfE build's guard (CMakeLists.txt) and the export's list must name the same operators.
+    from pathlib import Path
+
+    from nsx_cortex_m.manifest import GCC_ONLY_PORTABLE_OPS
+
+    cmake = (Path(__file__).resolve().parents[2] / "CMakeLists.txt").read_text()
+    guard = re.search(r'NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST MATCHES\s+"aten::\(([a-z_|]+)\)', cmake)
+    assert guard, "the ATfE guard on the portable select list moved"
+    assert {f"aten::{name}.out" for name in guard.group(1).split("|")} == GCC_ONLY_PORTABLE_OPS
