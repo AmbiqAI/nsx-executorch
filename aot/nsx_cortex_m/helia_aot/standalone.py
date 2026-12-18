@@ -28,7 +28,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -311,14 +313,28 @@ def _compile_quantized(
         test_inputs = test_inputs()
     source = save_program(quantized, options)  # the whole program: partition 0 of its file
     name = name or module_name_for(source, options.module_prefix)
-    golden_data = None
+    golden_data = staged = None
     if test_inputs is not None:
-        golden_data = Path(options.output_dir).expanduser().resolve() / f"{name}_golden.npz"
-        np.savez(golden_data, **golden_arrays(quantized, program.inputs, program.outputs, test_inputs))
-        test = {**options.extra.get("test", {}), "enabled": True, "golden_data": golden_data}
+        arrays = golden_arrays(quantized, program.inputs, program.outputs, test_inputs)
+        out_dir = Path(options.output_dir).expanduser().resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        golden_data = out_dir / f"{name}_golden.npz"
+        # heliaAOT reads a staged copy; <name>_golden.npz is replaced only once the module that embeds it is
+        # written, so a rebuild heliaAOT rejects leaves the last good module's golden data alongside that module.
+        fd, staged_path = tempfile.mkstemp(prefix=f".{name}_golden.", suffix=".npz", dir=out_dir)
+        os.close(fd)
+        staged = Path(staged_path)
+        np.savez(staged, **arrays)
+        test = {**options.extra.get("test", {}), "enabled": True, "golden_data": staged}
         options = replace(options, extra={**options.extra, "test": test})
-    module_dir = generate_module(program.air, options, name, source, executorch_registration=False)
-    compiled = CompiledModel(name=name, module_dir=module_dir, inputs=program.inputs, outputs=program.outputs,
-                             air=program.air, golden_data=golden_data)
-    compiled.write_manifest()
+    try:
+        module_dir = generate_module(program.air, options, name, source, executorch_registration=False)
+        compiled = CompiledModel(name=name, module_dir=module_dir, inputs=program.inputs, outputs=program.outputs,
+                                 air=program.air, golden_data=golden_data)
+        compiled.write_manifest()
+        if staged is not None:
+            os.replace(staged, golden_data)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
     return compiled

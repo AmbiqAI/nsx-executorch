@@ -734,6 +734,28 @@ def test_golden_data_is_the_int8_boundary_of_one_sample(tmp_path):
     assert plain.golden_data is None and not (plain.module_dir / "src" / "kws_test_case.c").exists()
 
 
+def test_a_rejected_rebuild_keeps_the_last_good_golden_data(tmp_path):
+    import numpy as np
+
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    first = compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=inputs)
+    with np.load(first.golden_data) as golden:
+        kept = {key: golden[key].copy() for key in golden.files}
+    test_case = (first.module_dir / "src" / "m_test_case.c").read_text()
+    # Another stimulus, and a test setting heliaAOT refuses (a negative tolerance) before it writes the module.
+    other = tuple(-x for x in inputs)
+    options = _host_options(tmp_path)
+    options.extra = {"test": {"tolerance": -1}}
+    with pytest.raises(Exception, match="tolerance"):
+        compile_model(quantized, None, options, name="m", test_inputs=other)
+    with np.load(first.golden_data) as golden:
+        assert sorted(golden.files) == sorted(kept)
+        assert all(np.array_equal(golden[key], kept[key]) for key in kept), "the golden data still matches"
+    assert (first.module_dir / "src" / "m_test_case.c").read_text() == test_case
+    assert not list(tmp_path.glob(".m_golden.*")), "no staged copy is left"
+
+
 # The last two are the operators whose reference kernels round a step differently from the device's.
 @pytest.mark.parametrize("name", ["kws_ds_cnn", "mul", "layer_scale", "avg_pool", "mean_channels_last"])
 def test_the_generated_test_case_passes_on_host(name, tmp_path, ns_cmsis_nn_lib):
