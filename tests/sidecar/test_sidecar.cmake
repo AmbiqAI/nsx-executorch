@@ -171,6 +171,20 @@ function(case_extra_cortex_m)
 endfunction()
 case_extra_cortex_m()
 
+# -- a -D list CMake reads as false is passed on to be checked, not made NONE --
+# The sidecar lists neither namespace, so OFF and 0 are the whole lists: they
+# reach CMakeLists.txt as names, which the operator check refuses.
+function(case_extra_false_valued)
+  write_sidecar(f PTE "f" MODULES haot_0123456789)
+  set(NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST "OFF")
+  set(NSX_EXECUTORCH_NS_SELECT_OPS_LIST "0")
+  nsx_executorch_configure_from_sidecars("${WORK}/f.pte.json")
+  expect(false_valued.cortex_m "${NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST}" OFF)
+  expect(false_valued.ns "${NSX_EXECUTORCH_NS_SELECT_OPS_LIST}" 0)
+  expect(false_valued.ns_ops "${NSX_EXECUTORCH_ENABLE_NS_OPS}" ON)
+endfunction()
+case_extra_false_valued()
+
 # -- NSX_EXECUTORCH_REGISTER_ALL_OPS empties the cortex_m and NS lists, even ones
 # -- an earlier configure cached, and switches the NS operators on with the ns provider
 function(case_register_all)

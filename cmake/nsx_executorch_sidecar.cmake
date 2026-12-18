@@ -279,7 +279,9 @@ function(nsx_executorch_configure_from_sidecars)
 
   list(REMOVE_DUPLICATES _modules)
 
-  if(_ns)
+  # Tested for emptiness, not truth: a -D list of OFF or 0 must reach the
+  # operator check (cmake/nsx_executorch_select_mode.cmake), not become NONE.
+  if(NOT _ns STREQUAL "")
     set(_needs_ns_ops ON)
   endif()
 
@@ -299,7 +301,7 @@ function(nsx_executorch_configure_from_sidecars)
   else()
     # NONE registers none of a namespace; an empty list would register all.
     foreach(_kind cortex_m ns)
-      if(_${_kind})
+      if(NOT _${_kind} STREQUAL "")
         string(REPLACE ";" "," _${_kind}_list "${_${_kind}}")
       else()
         set(_${_kind}_list NONE)
