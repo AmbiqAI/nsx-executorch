@@ -180,6 +180,12 @@ def _write_pte(result, output: Path, provider: str) -> None:
 
 def _test_case_sample(spec: str, example: tuple) -> tuple:
     """The one stimulus of --test-case: the first sample of ``spec``, without making or reading the others."""
+    if not spec.startswith("random:") and example and example[0].shape[0] != 1:
+        # An .npz row is one sample of batch 1, which a model exported at another batch size cannot take.
+        raise SystemExit(
+            f"--test-case {spec}: an .npz gives samples with a batch of 1, but the model was exported with input "
+            f"shape {tuple(example[0].shape)}; export it at batch 1, or use random:N"
+        )
     samples = _calibration(spec, example, limit=1)
     if not samples:
         raise SystemExit(f"--test-case {spec}: no sample to run (an empty .npz, a batch with no rows, or random:0)")

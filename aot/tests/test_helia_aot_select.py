@@ -409,3 +409,22 @@ def test_cli_test_case_samples_are_not_read_for_a_pte(covered_pt2, mixed_pt2, tm
     assert _compile(covered_pt2, tmp_path / "forced", "--helia-aot", "delegate", "--test-case", missing) == 0
     assert _compile(mixed_pt2, tmp_path / "auto", "--test-case", missing) == 0
     assert capsys.readouterr().err.count("--test-case has no effect on a PTE") == 2
+
+
+def test_cli_npz_test_case_for_a_model_exported_at_batch_2_is_an_error(tmp_path):
+    # An .npz holds samples of batch 1; a module exported at another batch size cannot take one as its stimulus.
+    import numpy as np
+
+    torch.manual_seed(0)
+    example = (torch.randn(2, 4, 6, 6).to(memory_format=torch.channels_last),)
+    quantized = quantize(ConvRelu().eval(), example, kernel_provider="ns",
+                         calibration_samples=[(torch.randn(2, 4, 6, 6),) for _ in range(4)])
+    pt2 = tmp_path / "batch2.pt2"
+    torch.export.save(quantized, pt2)
+    samples = tmp_path / "samples.npz"
+    np.savez(samples, a=np.zeros((3, 4, 6, 6), np.float32))
+    with pytest.raises(SystemExit, match=r"batch of 1.*\(2, 4, 6, 6\)"):
+        _compile(pt2, tmp_path, "--test-case", str(samples))
+    assert not list((tmp_path / "out").glob("*.pt2")), "nothing is written before the samples are refused"
+    # random:N samples take the example's shape, so they still work.
+    assert _compile(pt2, tmp_path / "random", "--name", "net", "--test-case", "random:1") == 0
