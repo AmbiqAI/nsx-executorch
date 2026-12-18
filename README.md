@@ -214,20 +214,31 @@ the model uses, which the sidecar already lists.
 (see "Configuring firmware from sidecars"); to set them by hand:
 
 ```cmake
-# From <model>.pte.json: operators.cortex_m and operators.cortex_m_ns.
+# From <model>.pte.json: operators.cortex_m.
 # Normal variables, set before nsx-executorch is configured: they follow every
 # edit made here (a cache entry would keep its first value). The option is
 # the app's own, so -DAPP_REGISTER_ALL_OPS=ON still registers everything.
 if(NOT APP_REGISTER_ALL_OPS)
   set(NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST
       "cortex_m::quantize_per_tensor.out,cortex_m::dequantize_per_tensor.out,cortex_m::quantized_linear.out")
+endif()
+```
+
+A model whose sidecar lists `operators.cortex_m_ns` (exported with the ns provider) also needs the ns
+provider and the NS kernels, without which a `cortex_m_ns::` list fails at configure:
+
+```cmake
+set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER ns)
+set(NSX_EXECUTORCH_ENABLE_NS_OPS ON)
+if(NOT APP_REGISTER_ALL_OPS)
   set(NSX_EXECUTORCH_NS_SELECT_OPS_LIST "cortex_m_ns::quantized_mean.out")
 endif()
 ```
 
 `NONE` registers no operators of that namespace and links no registration
-library for it, for example when a PTE is only a heliaAOT delegate call. An
-empty value still registers all.
+library for it, for example when a PTE is only a heliaAOT delegate call. Only
+an empty value registers all: anything else, `OFF` or `0` included, is a list
+of operator names and is checked as one.
 
 With a list, the module generates its own registration library for exactly
 those operators over the stock `cortex_m_kernels` (the pinned tree is

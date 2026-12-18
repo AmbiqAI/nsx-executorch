@@ -22,6 +22,7 @@ if(NOT EXISTS "${NSX_EXECUTORCH_SOURCE_ROOT}/version.txt")
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/nsx_executorch_sidecar.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/nsx_executorch_select_mode.cmake")
 nsx_executorch_default_provider()
 set(NSX_EXECUTORCH_ARM_CMSIS_NN_ROOT "" CACHE PATH
     "Path to a resolved arm-cmsis-nn NSX module checkout (provider=arm)")
@@ -73,16 +74,19 @@ if(NSX_EXECUTORCH_ENABLE_HELIA_AOT
 endif()
 # NONE selects no operators of that namespace: its registration library is not
 # built or linked at all (e.g. a PTE that is only a delegate call).
+# ALL, NONE or LIST (cmake/nsx_executorch_select_mode.cmake): only an empty
+# list means all, so OFF or 0 are checked as operator names like any other.
+nsx_executorch_select_mode(_nsx_executorch_cortex_m_mode "${NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST}")
+nsx_executorch_select_mode(_nsx_executorch_ns_mode "${NSX_EXECUTORCH_NS_SELECT_OPS_LIST}")
 set(_nsx_executorch_cortex_m_none OFF)
-if(NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST STREQUAL "NONE")
+if(_nsx_executorch_cortex_m_mode STREQUAL "NONE")
   set(_nsx_executorch_cortex_m_none ON)
 endif()
 set(_nsx_executorch_build_ns_ops "${NSX_EXECUTORCH_ENABLE_NS_OPS}")
-if(NSX_EXECUTORCH_NS_SELECT_OPS_LIST STREQUAL "NONE")
+if(_nsx_executorch_ns_mode STREQUAL "NONE")
   set(_nsx_executorch_build_ns_ops OFF)
 endif()
-if(NSX_EXECUTORCH_NS_SELECT_OPS_LIST AND NOT NSX_EXECUTORCH_NS_SELECT_OPS_LIST STREQUAL "NONE"
-   AND NOT NSX_EXECUTORCH_ENABLE_NS_OPS)
+if(_nsx_executorch_ns_mode STREQUAL "LIST" AND NOT NSX_EXECUTORCH_ENABLE_NS_OPS)
   message(FATAL_ERROR
     "nsx-executorch: NSX_EXECUTORCH_NS_SELECT_OPS_LIST selects cortex_m_ns:: "
     "operators, which are only built with NSX_EXECUTORCH_ENABLE_NS_OPS=ON.")
@@ -432,7 +436,7 @@ _nsx_executorch_schema_ops(_nsx_executorch_cortex_m_known
 list(LENGTH _nsx_executorch_cortex_m_known _nsx_executorch_cortex_m_ops_count)
 if(_nsx_executorch_cortex_m_none)
   set(_nsx_executorch_cortex_m_ops_count 0)
-elseif(NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST)
+elseif(_nsx_executorch_cortex_m_mode STREQUAL "LIST")
   _nsx_executorch_select_ops(NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST
     "${NSX_EXECUTORCH_SOURCE_ROOT}/backends/cortex_m/ops/operators.yaml"
     _nsx_executorch_cortex_m_root_ops _nsx_executorch_cortex_m_ops_count)
@@ -442,7 +446,7 @@ _nsx_executorch_schema_ops(_nsx_executorch_ns_known
 list(LENGTH _nsx_executorch_ns_known _nsx_executorch_ns_ops_count)
 if(NOT _nsx_executorch_build_ns_ops)
   set(_nsx_executorch_ns_ops_count 0)
-elseif(NSX_EXECUTORCH_NS_SELECT_OPS_LIST)
+elseif(_nsx_executorch_ns_mode STREQUAL "LIST")
   _nsx_executorch_select_ops(NSX_EXECUTORCH_NS_SELECT_OPS_LIST
     "${NSX_EXECUTORCH_ROOT}/ops-ns/operators_ns.yaml"
     _nsx_executorch_ns_root_ops _nsx_executorch_ns_ops_count)
@@ -680,7 +684,7 @@ if(_nsx_executorch_build_ns_ops)
 
   set(_nsx_executorch_ns_ops_yaml
       "${NSX_EXECUTORCH_ROOT}/ops-ns/operators_ns.yaml")
-  if(NSX_EXECUTORCH_NS_SELECT_OPS_LIST)
+  if(_nsx_executorch_ns_mode STREQUAL "LIST")
     # ROOT_OPS alone: OPS_SCHEMA_YAML would select every schema operator.
     gen_selected_ops(
       LIB_NAME "cortex_m_ns_ops_lib"
@@ -729,7 +733,7 @@ endif()
 set(_nsx_executorch_cortex_m_ops_lib cortex_m_ops_lib cortex_m_kernels)
 if(_nsx_executorch_cortex_m_none)
   set(_nsx_executorch_cortex_m_ops_lib "")
-elseif(NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST)
+elseif(_nsx_executorch_cortex_m_mode STREQUAL "LIST")
   _nsx_executorch_require_pyyaml("NSX_EXECUTORCH_CORTEX_M_SELECT_OPS_LIST")
   set(EXECUTORCH_ROOT "${NSX_EXECUTORCH_SOURCE_ROOT}")
   if(NOT COMMAND gen_selected_ops)

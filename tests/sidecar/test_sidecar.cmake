@@ -389,6 +389,19 @@ expect(provider.explicit_auto "${explicit_auto_provider}" ns)
 configure_provider(old_policy old_policy "-DSIDECARS=${WORK}/wants_ns.pte.json" -DPOLICY_VERSION=3.20)
 expect(provider.old_policy "${old_policy_provider}" ns)
 
+# -- what a select list registers: only an empty list means all ---------------
+# CMakeLists.txt decides ALL, NONE or a checked LIST with this function. Values
+# CMake reads as false in if() are names to check, not "all".
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/nsx_executorch_select_mode.cmake")
+nsx_executorch_select_mode(_mode "")
+expect(select_mode.empty "${_mode}" ALL)
+nsx_executorch_select_mode(_mode "NONE")
+expect(select_mode.none "${_mode}" NONE)
+foreach(_value IN ITEMS "cortex_m::quantize_per_tensor.out" OFF FALSE NO N 0 IGNORE NOTFOUND X-NOTFOUND)
+  nsx_executorch_select_mode(_mode "${_value}")
+  expect(select_mode.${_value} "${_mode}" LIST)
+endforeach()
+
 get_property(_failures GLOBAL PROPERTY sidecar_test_failures)
 list(LENGTH _failures _count)
 if(_count GREATER 0)
