@@ -781,6 +781,44 @@ def test_helia_aot_reads_the_golden_data_under_its_final_name(tmp_path, monkeypa
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith((".", "m_golden"))) == ["m_golden.npz"]
 
 
+def test_the_last_good_golden_data_stays_in_place_until_the_new_one_is_complete(tmp_path, monkeypatch):
+    # A process killed mid-rebuild (no chance to restore) must leave a complete golden file under the final name,
+    # never none or a half-written one: the old one is kept as a hard link and the new one moved in atomically.
+    import numpy as np
+
+    from nsx_cortex_m.helia_aot import standalone
+
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    first = compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=inputs)
+    golden = first.golden_data
+    with np.load(golden) as data:
+        old = {key: data[key].copy() for key in data.files}
+    old_inode = golden.stat().st_ino
+    checked = []
+    real_savez, real_generate = np.savez, standalone.generate_module
+
+    def savez(path, **arrays):
+        with np.load(golden) as data:  # still the last good file, complete, while the new one is written
+            assert all(np.array_equal(data[key], old[key]) for key in old)
+        checked.append("write")
+        return real_savez(path, **arrays)
+
+    def generate(air, options, name, source, **kwargs):
+        backups = [p for p in tmp_path.glob(".m_golden.*/*") if p.stat().st_ino == old_inode]
+        assert backups, "the last good file is kept as itself, not a copy"
+        with np.load(golden) as data:
+            assert not all(np.array_equal(data[key], old[key]) for key in old), "heliaAOT reads the new data"
+        checked.append("generate")
+        return real_generate(air, options, name, source, **kwargs)
+
+    monkeypatch.setattr(np, "savez", savez)
+    monkeypatch.setattr(standalone, "generate_module", generate)
+    compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=tuple(-x for x in inputs))
+    assert checked == ["write", "generate"]
+    assert not list(tmp_path.glob(".m_golden.*")), "no backup is left"
+
+
 def test_the_golden_data_file_follows_the_umask(tmp_path):
     model, inputs = CASES["conv3x3_relu"]
     old = os.umask(0o022)

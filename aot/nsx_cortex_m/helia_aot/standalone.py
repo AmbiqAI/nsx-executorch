@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -313,23 +314,28 @@ def _compile_quantized(
         test_inputs = test_inputs()
     source = save_program(quantized, options)  # the whole program: partition 0 of its file
     name = name or module_name_for(source, options.module_prefix)
-    golden_data = kept = None
+    golden_data = staging = kept = None
     if test_inputs is not None:
         arrays = golden_arrays(quantized, program.inputs, program.outputs, test_inputs)
         out_dir = Path(options.output_dir).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         golden_data = out_dir / f"{name}_golden.npz"
         # heliaAOT reads the golden data under its final name, which its report and saved configuration show. The
-        # last good module's file is moved aside first and put back if heliaAOT rejects this build, so a failed
-        # rebuild leaves that module's golden data alongside it.
-        if golden_data.exists():
-            kept = Path(tempfile.mkdtemp(prefix=f".{name}_golden.", dir=out_dir)) / golden_data.name
-            os.replace(golden_data, kept)
+        # last good module's file is kept as a hard link and put back if heliaAOT rejects this build; the new one is
+        # written beside it and moved in atomically. Even a process killed outright leaves a complete file there.
+        staging = Path(tempfile.mkdtemp(prefix=f".{name}_golden.", dir=out_dir))
         test = {**options.extra.get("test", {}), "enabled": True, "golden_data": golden_data}
         options = replace(options, extra={**options.extra, "test": test})
     try:
         if golden_data is not None:
-            np.savez(golden_data, **arrays)
+            if golden_data.exists():
+                kept = staging / "kept.npz"
+                try:
+                    os.link(golden_data, kept)
+                except OSError:  # a file system without hard links
+                    shutil.copy2(golden_data, kept)
+            np.savez(staging / "new.npz", **arrays)
+            os.replace(staging / "new.npz", golden_data)
         module_dir = generate_module(program.air, options, name, source, executorch_registration=False)
         compiled = CompiledModel(name=name, module_dir=module_dir, inputs=program.inputs, outputs=program.outputs,
                                  air=program.air, golden_data=golden_data)
@@ -341,7 +347,6 @@ def _compile_quantized(
             golden_data.unlink(missing_ok=True)
         raise
     finally:
-        if kept is not None:
-            kept.unlink(missing_ok=True)
-            kept.parent.rmdir()
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
     return compiled
