@@ -23,7 +23,7 @@ import logging
 
 import torch
 from executorch.exir.backend.partitioner import DelegationSpec, Partitioner, PartitionResult
-from executorch.exir.backend.utils import tag_constant_data
+from executorch.exir.backend.utils import _maybe_duplicate_constant_nodes, tag_constant_data
 from executorch.exir.lowered_backend_module import (
     create_exported_program_from_submodule,
     create_submodule_from_nodes,
@@ -186,6 +186,10 @@ def _refused_partitions(exported_program, partitions: list[set[str]], weights) -
             if node.name in names:
                 node.meta["delegation_tag"] = f"helia_aot_trial_{index}"
     tag_constant_data(trial)  # a partition's weights go with it, as to_backend() takes them
+    # A constant partitions share is tagged with one of them; to_backend() then copies it into each of the others
+    # before cutting them out, so it stays a constant of every partition rather than becoming an input.
+    for index in range(len(partitions)):
+        _maybe_duplicate_constant_nodes(trial, f"helia_aot_trial_{index}")
     refused: dict[int, dict[str, str]] = {}
     for index in range(len(partitions)):
         tag = f"helia_aot_trial_{index}"

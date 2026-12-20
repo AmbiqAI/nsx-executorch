@@ -347,6 +347,39 @@ def test_a_module_rebuilt_with_other_settings_is_refused(tmp_path):
     _delegated(quantized, inputs, tmp_path, platform="apollo4p_evb")
 
 
+def test_the_trial_cut_gives_each_partition_its_own_copy_of_a_shared_constant(tmp_path, monkeypatch):
+    # to_backend() copies a constant that partitions share into each of them before cutting them out. The trial
+    # cut that decides what heliaAOT accepts must do the same, or the constant becomes a partition input and
+    # heliaAOT refuses a partition that real lowering would compile. Quantization gives each convolution its own
+    # weight, so the test points the second convolution at the first one's (both 4 x 4 x 1 x 1) in the program
+    # the trial cuts.
+    import copy
+
+    from nsx_cortex_m.helia_aot import partitioner
+
+    trial = partitioner._refused_partitions
+    refused = {}
+
+    def with_a_shared_weight(exported_program, partitions, weights):
+        tensors = (*exported_program.state_dict.values(), *exported_program.constants.values())
+        shared = copy.deepcopy(exported_program, {id(t): t for t in tensors})
+        nodes = list(shared.graph_module.graph.nodes)
+        first, second = (
+            next(n for n in nodes if n.name in names and "dequantize_per_channel" in str(n.target)
+                 and n.args[0].op == "placeholder")
+            for names in partitions[:2])
+        second.replace_input_with(second.args[0], first.args[0])
+        shared.graph_module.recompile()
+        refused.update(trial(shared, partitions, weights))
+        return trial(exported_program, partitions, weights)
+
+    monkeypatch.setattr(partitioner, "_refused_partitions", with_a_shared_weight)
+    model = Fn(lambda m, x: m["b"](torch.sigmoid(m["a"](x))), a=torch.nn.Conv2d(4, 4, 1), b=torch.nn.Conv2d(4, 4, 1))
+    inputs = (_cl(1, 4, 6, 6),)
+    _delegated(_quantized(model, inputs), inputs, tmp_path)
+    assert refused == {}
+
+
 def test_each_partition_is_named_by_the_saved_program(tmp_path):
     # The quantized program is saved next to the modules; each partition's module name and heliaAOT plan name it by
     # that file's SHA-256 and the partition's index, so the plan records which program each module came from.
