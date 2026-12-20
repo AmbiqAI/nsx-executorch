@@ -17,6 +17,7 @@
  */
 
 #include "nsx_helia_aot.h"
+#include "nsx_helia_aot_blob.h"
 
 #include <cstdint>
 #include <cstring>
@@ -99,11 +100,12 @@ class HeliaAotBackend final : public BackendInterface {
     const std::uint32_t num_inputs = read_u32(blob + offset);
     const std::uint32_t num_outputs = read_u32(blob + offset + 4);
     offset += 8;
-    const std::uint32_t num_tensors = num_inputs + num_outputs;
-    if (offset + 8u * num_tensors > size) {
+    if (!nsx_helia_aot_contract_fits(size, offset, num_inputs, num_outputs)) {
       ET_LOG(Error, "HeliaAotBackend: truncated tensor contract");
       return Error::InvalidProgram;
     }
+    // Fits: at most (size - offset) / 8 tensors, so the sum does not wrap.
+    const std::uint32_t num_tensors = num_inputs + num_outputs;
 
     const nsx_helia_aot_model_t* model = nsx_helia_aot_find(name);
     if (model == nullptr) {

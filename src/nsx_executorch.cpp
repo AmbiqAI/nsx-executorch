@@ -367,13 +367,17 @@ RunResult run_once_profiled(
   OperatorEventTracer event_tracer(
       profiling,
       profiled ? find_execution_plan(program_data, *method_name_result) : nullptr);
+#if defined(NSX_EXECUTORCH_ENABLE_HELIA_AOT)
+  const unsigned helia_aot_misses = nsx_helia_aot_missed_while_full();
+#endif
   auto method_result = program.load_method(
       *method_name_result, &memory_manager, profiled ? &event_tracer : nullptr);
   if (!method_result.ok()) {
 #if defined(NSX_EXECUTORCH_ENABLE_HELIA_AOT)
     // Modules register from constructors, before anything can report that the
-    // registry was full, and logging is compiled out: say so here instead.
-    if (nsx_helia_aot_dropped() > 0) {
+    // registry was full, and logging is compiled out: say so here instead, but
+    // only when this method named a module the registry could not find.
+    if (nsx_helia_aot_missed_while_full() != helia_aot_misses) {
       return fail(Stage::kHeliaAotRegistryFull, method_result.error(), 0, 0, planned_bytes);
     }
 #endif

@@ -16,6 +16,7 @@
 static const nsx_helia_aot_model_t *s_models[NSX_HELIA_AOT_MAX_MODELS];
 static unsigned s_count;
 static unsigned s_dropped;
+static unsigned s_missed_while_full;
 
 int nsx_helia_aot_register(const nsx_helia_aot_model_t *model)
 {
@@ -46,7 +47,15 @@ const nsx_helia_aot_model_t *nsx_helia_aot_find(const char *name)
             return s_models[i];
         }
     }
+    if (s_dropped > 0) {
+        ++s_missed_while_full;
+    }
     return NULL;
+}
+
+unsigned nsx_helia_aot_missed_while_full(void)
+{
+    return s_missed_while_full;
 }
 
 unsigned nsx_helia_aot_dropped(void)
