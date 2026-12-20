@@ -315,6 +315,7 @@ def _compile_quantized(
     source = save_program(quantized, options)  # the whole program: partition 0 of its file
     name = name or module_name_for(source, options.module_prefix)
     golden_data = staging = kept = None
+    published = False  # whether <name>_golden.npz now holds this build's data
     if test_inputs is not None:
         arrays = golden_arrays(quantized, program.inputs, program.outputs, test_inputs)
         out_dir = Path(options.output_dir).expanduser().resolve()
@@ -329,22 +330,25 @@ def _compile_quantized(
     try:
         if golden_data is not None:
             if golden_data.exists():
-                kept = staging / "kept.npz"
+                backup = staging / "kept.npz"
                 try:
-                    os.link(golden_data, kept)
+                    os.link(golden_data, backup)
                 except OSError:  # a file system without hard links
-                    shutil.copy2(golden_data, kept)
+                    shutil.copy2(golden_data, backup)
+                kept = backup  # only once complete: a failed copy is never put back
             np.savez(staging / "new.npz", **arrays)
             os.replace(staging / "new.npz", golden_data)
+            published = True
         module_dir = generate_module(program.air, options, name, source, executorch_registration=False)
         compiled = CompiledModel(name=name, module_dir=module_dir, inputs=program.inputs, outputs=program.outputs,
                                  air=program.air, golden_data=golden_data)
         compiled.write_manifest()
     except BaseException:
-        if kept is not None:
-            os.replace(kept, golden_data)
-        elif golden_data is not None:
-            golden_data.unlink(missing_ok=True)
+        if published:  # undo only this build's file; before that, the last good one was never touched
+            if kept is not None:
+                os.replace(kept, golden_data)
+            else:
+                golden_data.unlink(missing_ok=True)
         raise
     finally:
         if staging is not None:

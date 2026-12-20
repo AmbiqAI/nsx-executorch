@@ -819,6 +819,35 @@ def test_the_last_good_golden_data_stays_in_place_until_the_new_one_is_complete(
     assert not list(tmp_path.glob(".m_golden.*")), "no backup is left"
 
 
+def test_a_backup_that_fails_leaves_the_last_good_golden_data_alone(tmp_path, monkeypatch):
+    # On a file system without hard links the backup is a copy, which can fail partway (a full disk): the half-written
+    # copy must not be put back over the intact golden file.
+    import shutil
+
+    import numpy as np
+
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    first = compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=inputs)
+    before = first.golden_data.read_bytes()
+
+    def no_link(src, dst):
+        raise OSError("no hard links here")
+
+    def partial_copy(src, dst, **kwargs):
+        Path(dst).write_bytes(Path(src).read_bytes()[:10])
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "link", no_link)
+    monkeypatch.setattr(shutil, "copy2", partial_copy)
+    with pytest.raises(OSError, match="No space left"):
+        compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=tuple(-x for x in inputs))
+    assert first.golden_data.read_bytes() == before
+    with np.load(first.golden_data) as golden:
+        assert sorted(golden.files) == ["input_0", "output_0"]
+    assert not list(tmp_path.glob(".m_golden.*")), "no staging directory is left"
+
+
 def test_the_golden_data_file_follows_the_umask(tmp_path):
     model, inputs = CASES["conv3x3_relu"]
     old = os.umask(0o022)
