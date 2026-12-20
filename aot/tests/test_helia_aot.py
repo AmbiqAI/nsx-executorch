@@ -424,6 +424,26 @@ def test_a_module_is_locked_from_the_settings_check_until_its_settings_are_writt
     assert not locked(blob.module), "released once the module is written"
 
 
+def test_the_debug_program_is_written_beside_its_name_and_moved_in(tmp_path, monkeypatch):
+    # Exports of one model into one directory share <prefix>_<digest>.debug.pt2, and its bytes differ from one
+    # export to the next. Each export writes it in its own staging directory and moves it in whole, so another
+    # export never sees, or adds to, a half-written archive.
+    saves = []
+    real_save = torch.export.save
+
+    def saving(program, path, *args, **kwargs):
+        saves.append(Path(path))
+        return real_save(program, path, *args, **kwargs)
+
+    monkeypatch.setattr(torch.export, "save", saving)
+    model, inputs = CASES["conv3x3_relu"]
+    opts = HeliaAotOptions(output_dir=tmp_path, platform="apollo4p_evb", debug_program=True)
+    export(_quantized(model, inputs), inputs, kernel_provider="ns", target_config=TARGET, helia_aot=opts)
+    (debug,) = tmp_path.glob("*.debug.pt2")
+    assert torch.export.load(debug) is not None
+    assert saves and all(path.parent != tmp_path for path in saves), saves
+
+
 def test_each_partition_is_named_by_the_saved_program(tmp_path):
     # The quantized program is saved next to the modules; each partition's module name and heliaAOT plan name it by
     # that file's SHA-256 and the partition's index, so the plan records which program each module came from.

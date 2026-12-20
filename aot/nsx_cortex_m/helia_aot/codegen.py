@@ -174,8 +174,11 @@ def save_program(program, options: HeliaAotOptions) -> ProgramSource:
         digest = ProgramSource(staging).sha256  # the file is named for its own digest, which heliaAOT takes too
         saved = out_dir / f"{options.module_prefix}_{digest[:10]}.pt2"
         staging.replace(saved)
-    if options.debug_program:
-        torch.export.save(program, saved.with_suffix(".debug.pt2"))
+        if options.debug_program:
+            # Its bytes differ from one export to the next: staged too, and moved in whole.
+            debug = Path(staging_dir) / f"{options.module_prefix}_program.debug.pt2"
+            torch.export.save(program, debug)
+            debug.replace(saved.with_suffix(".debug.pt2"))
     return ProgramSource(saved)
 
 
