@@ -137,6 +137,12 @@ class HeliaAotBackend final : public BackendInterface {
     for (std::uint32_t i = 0; i < num_tensors; ++i) {
       tensors[i].scalar_type = blob[offset + 8 * i];
       tensors[i].nbytes = read_u32(blob + offset + 8 * i + 4);
+      if (!nsx_helia_aot_scalar_type_supported(tensors[i].scalar_type)) {
+        ET_LOG(Error, "HeliaAotBackend: module %s tensor %u has scalar type %u; heliaAOT modules take int8 (%u)",
+               name, static_cast<unsigned>(i), static_cast<unsigned>(tensors[i].scalar_type),
+               NSX_HELIA_AOT_SCALAR_TYPE_INT8);
+        return Error::DelegateInvalidCompatibility;
+      }
     }
     handle->model = model;
     handle->num_inputs = num_inputs;
