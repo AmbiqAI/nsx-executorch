@@ -197,7 +197,7 @@ def _compile_with_helia_aot(args, quantized, example, mode: str, output: Path) -
     should lower it without heliaAOT."""
     from helia_aot.errors import HeliaAotError
 
-    from .helia_aot import HeliaAotOptions, NotFullyDelegableError, build
+    from .helia_aot import HeliaAotOptions, ModuleSettingsError, NotFullyDelegableError, build
 
     options = HeliaAotOptions(output_dir=args.helia_aot_dir or output.parent, debug_program=args.debug_program)
     if args.platform is not None:
@@ -212,7 +212,9 @@ def _compile_with_helia_aot(args, quantized, example, mode: str, output: Path) -
             f"{args.model}: --helia-aot module needs a model heliaAOT fully covers.\n{exc}\n"
             "Use --helia-aot auto or delegate to run the rest in ExecuTorch."
         ) from None
-    except HeliaAotError as exc:
+    except (HeliaAotError, ModuleSettingsError) as exc:
+        # ModuleSettingsError: the output directory holds this model's modules, generated with other settings,
+        # which an earlier PTE uses. They are left as they are.
         if mode != "auto":
             raise SystemExit(f"{args.model}: heliaAOT could not compile the model.\n{exc}") from None
         # auto must not do worse than no heliaAOT at all: the model still lowers to the cortex_m kernels.

@@ -290,6 +290,23 @@ def test_cli_auto_lowers_without_helia_aot_when_it_cannot_compile_the_model(cove
         _compile(covered_pt2, tmp_path, "--helia-aot", "delegate")
 
 
+def test_cli_auto_lowers_without_helia_aot_when_its_modules_were_built_with_other_settings(mixed_pt2, tmp_path,
+                                                                                        capsys):
+    # A module is named for its program, so rebuilding into the same directory for another platform would replace
+    # the module an earlier PTE uses, and is refused. auto then lowers without heliaAOT; the explicit modes say why.
+    # Either way the earlier module is left as it was.
+    out = tmp_path / "out"
+    assert _compile(mixed_pt2, tmp_path, "--helia-aot", "delegate") == 0
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file() and p.parent != out}
+    capsys.readouterr()
+    assert _compile(mixed_pt2, tmp_path, "--helia-aot", "auto", "--platform", "apollo510_evb") == 0
+    assert not load_sidecar(out / "model.pte")["requires_helia_aot"]
+    assert "'apollo4p_evb'" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="'apollo4p_evb'"):
+        _compile(mixed_pt2, tmp_path, "--helia-aot", "delegate", "--platform", "apollo510_evb")
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file() and p.parent != out} == before
+
+
 def test_auto_lowers_a_model_to_the_edge_dialect_once(tmp_path, monkeypatch):
     # The coverage check and the delegate share one edge program.
     import executorch.exir
