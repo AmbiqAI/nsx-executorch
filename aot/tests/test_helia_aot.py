@@ -39,6 +39,7 @@ from executorch.backends.cortex_m.target_config import CortexM, CortexMTargetCon
 
 from nsx_cortex_m.export import export, quantize  # noqa: E402
 from nsx_cortex_m.helia_aot import BACKEND_ID, DelegateBlob, HeliaAotOptions, TensorContract  # noqa: E402
+from nsx_cortex_m.helia_aot.blob import SCALAR_TYPES  # noqa: E402
 from helia_aot.converters.pt2e.graph import dim_order  # noqa: E402
 from nsx_cortex_m.manifest import build_manifest  # noqa: E402
 
@@ -533,6 +534,11 @@ def test_bit_exact_on_host(name, tmp_path, ns_cmsis_nn_lib):
     assert set(ops["cortex_m"]) <= {"cortex_m::quantize_per_tensor.out", "cortex_m::dequantize_per_tensor.out"}
     assert not ops["cortex_m_ns"] and not ops["portable"], ops
     q_nodes, dq_nodes = _boundaries(delegated)
+    # The blob's tensor contract is what the firmware checks the module against (the host runner below does not
+    # read it): one int8 entry per tensor crossing the delegate boundary, in argument order, of that tensor's size.
+    assert blob.inputs == tuple(TensorContract(SCALAR_TYPES["int8"], q.meta["val"].numel()) for q in q_nodes)
+    assert blob.outputs == tuple(
+        TensorContract(SCALAR_TYPES["int8"], dq.args[0].meta["val"].numel()) for dq in dq_nodes)
     exe = _build_host_runner(cc, ns_root, ns_lib, tmp_path / "modules" / blob.module, blob.module, tmp_path)
 
     gen = torch.Generator().manual_seed(1234)
