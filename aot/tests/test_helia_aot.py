@@ -38,7 +38,13 @@ else:
 from executorch.backends.cortex_m.target_config import CortexM, CortexMTargetConfig  # noqa: E402
 
 from nsx_cortex_m.export import export, quantize  # noqa: E402
-from nsx_cortex_m.helia_aot import BACKEND_ID, DelegateBlob, HeliaAotOptions, TensorContract  # noqa: E402
+from nsx_cortex_m.helia_aot import (  # noqa: E402
+    BACKEND_ID,
+    DelegateBlob,
+    HeliaAotOptions,
+    ModuleSettingsError,
+    TensorContract,
+)
 from nsx_cortex_m.helia_aot.blob import SCALAR_TYPES  # noqa: E402
 from helia_aot.converters.pt2e.graph import dim_order  # noqa: E402
 from nsx_cortex_m.manifest import build_manifest  # noqa: E402
@@ -339,7 +345,7 @@ def test_a_module_rebuilt_with_other_settings_is_refused(tmp_path):
     (blob,) = _blobs(_delegated(quantized, inputs, tmp_path, platform="apollo4p_evb"))
     module = tmp_path / blob.module
     before = {p.relative_to(module): p.read_bytes() for p in module.rglob("*") if p.is_file()}
-    with pytest.raises(Exception, match="apollo4p_evb"):
+    with pytest.raises(ModuleSettingsError, match="apollo4p_evb"):
         _delegated(quantized, inputs, tmp_path, platform="apollo510_evb")
     after = {p.relative_to(module): p.read_bytes() for p in module.rglob("*") if p.is_file()}
     assert after == before, "the first export's module is unchanged"

@@ -22,6 +22,7 @@ _EXPORTS = {
     "DelegateBlob": "blob",
     "TensorContract": "blob",
     "HeliaAotOptions": "codegen",
+    "ModuleSettingsError": "codegen",
     "HeliaAotBackend": "backend",
     "HeliaAotPartitioner": "partitioner",
 }

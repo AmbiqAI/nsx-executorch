@@ -277,6 +277,11 @@ def _settings(options: HeliaAotOptions) -> dict:
     return {"platform": options.platform, "extra": options.extra}
 
 
+class ModuleSettingsError(ValueError):
+    """A module of the same name was generated with other heliaAOT settings (another platform, or other
+    ``extra``), and replacing it would change the module an earlier PTE uses. Nothing was written."""
+
+
 def _check_settings(module_dir: Path, name: str, options: HeliaAotOptions) -> None:
     """Refuse to replace a module generated with other settings.
 
@@ -293,7 +298,7 @@ def _check_settings(module_dir: Path, name: str, options: HeliaAotOptions) -> No
         return
     wanted = json.loads(json.dumps(_settings(options)))  # as JSON reads it back (tuples become lists)
     if existing != wanted:
-        raise ValueError(
+        raise ModuleSettingsError(
             f"heliaAOT module {name} in {module_dir.parent} was generated with platform "
             f"{existing.get('platform')!r} and settings {existing.get('extra')!r}; this export asks for platform "
             f"{options.platform!r} and settings {options.extra!r}. Export into another output_dir, or use another "
