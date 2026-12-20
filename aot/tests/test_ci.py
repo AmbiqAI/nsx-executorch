@@ -39,3 +39,12 @@ def test_ci_fails_rather_than_skips_without_the_heliaaot_front_end(tmp_path, ci,
     else:
         assert run.returncode in (0, 5), run.stdout[-2000:]
         assert "SKIPPED" in run.stdout
+
+
+def test_the_package_requires_the_executorch_release_ci_installs():
+    # ExecuTorch 1.3.0, the firmware's source pin, has no wheel on PyPI: the package must require the release CI
+    # installs and tests against, or pip cannot install helia-torch at all.
+    required = re.search(r'^\s*"executorch==([^"]+)",', (ROOT / "aot" / "pyproject.toml").read_text(), re.M)
+    installed = re.findall(r"pip install executorch==(\S+)", (ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    assert required, "the executorch requirement moved in aot/pyproject.toml"
+    assert installed == [required.group(1)]
