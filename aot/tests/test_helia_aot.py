@@ -879,6 +879,46 @@ def test_a_rejected_rebuild_keeps_the_last_good_golden_data(tmp_path):
     assert not list(tmp_path.glob(".m_golden.*")), "no staged copy is left"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="probes the lock with fcntl")
+def test_a_module_build_holds_its_lock_while_it_publishes_and_rolls_back_golden_data(tmp_path, monkeypatch):
+    # Two builds of one module share <name>_golden.npz. Each holds the module's lock from writing its golden data
+    # until it has either kept it or put the last good file back, so neither reads or rolls back the other's.
+    import fcntl
+
+    from nsx_cortex_m.helia_aot import standalone
+
+    def locked():
+        with open(tmp_path / ".m.lock", "a+b") as other:  # another open file: flock does not share with it
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(other, fcntl.LOCK_UN)
+            return False
+
+    golden, held = tmp_path / "m_golden.npz", []
+    real_replace = os.replace
+
+    def replacing(src, dst, *args, **kwargs):
+        if Path(dst) == golden:
+            held.append(("publish" if Path(src).name == "new.npz" else "roll back", locked()))
+        return real_replace(src, dst, *args, **kwargs)
+
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=inputs)  # the last good build
+    monkeypatch.setattr(os, "replace", replacing)
+
+    def rejected(*args, **kwargs):
+        raise RuntimeError("heliaAOT rejects this build")
+
+    monkeypatch.setattr(standalone, "generate_module", rejected)
+    with pytest.raises(RuntimeError, match="rejects"):
+        compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=inputs)
+    assert held == [("publish", True), ("roll back", True)]
+    assert not locked()
+
+
 def test_helia_aot_reads_the_golden_data_under_its_final_name(tmp_path, monkeypatch):
     # heliaAOT's HTML report and the configuration it saves name test.golden_data: a staged, deleted path would
     # make that configuration unusable and the report differ between identical rebuilds.

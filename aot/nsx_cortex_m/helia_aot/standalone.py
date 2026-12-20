@@ -40,7 +40,7 @@ import torch
 from helia_aot.converters.pt2e import BoundaryTensor, import_program
 from helia_aot.errors import UnsupportedProgramError
 
-from .codegen import HeliaAotOptions, generate_module, module_name_for
+from .codegen import HeliaAotOptions, generate_module, module_lock, module_name_for
 
 MANIFEST_FORMAT = 1
 
@@ -314,43 +314,49 @@ def _compile_quantized(
         test_inputs = test_inputs()
     source = save_program(quantized, options)  # the whole program: partition 0 of its file
     name = name or module_name_for(source, options.module_prefix)
-    golden_data = staging = kept = None
-    published = False  # whether <name>_golden.npz now holds this build's data
-    if test_inputs is not None:
-        arrays = golden_arrays(quantized, program.inputs, program.outputs, test_inputs)
-        out_dir = Path(options.output_dir).expanduser().resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
-        golden_data = out_dir / f"{name}_golden.npz"
-        # heliaAOT reads the golden data under its final name, which its report and saved configuration show. The
-        # last good module's file is kept as a hard link and put back if heliaAOT rejects this build; the new one is
-        # written beside it and moved in atomically. Even a process killed outright leaves a complete file there.
-        staging = Path(tempfile.mkdtemp(prefix=f".{name}_golden.", dir=out_dir))
-        test = {**options.extra.get("test", {}), "enabled": True, "golden_data": golden_data}
-        options = replace(options, extra={**options.extra, "test": test})
-    try:
-        if golden_data is not None:
-            if golden_data.exists():
-                backup = staging / "kept.npz"
-                try:
-                    os.link(golden_data, backup)
-                except OSError:  # a file system without hard links
-                    shutil.copy2(golden_data, backup)
-                kept = backup  # only once complete: a failed copy is never put back
-            np.savez(staging / "new.npz", **arrays)
-            os.replace(staging / "new.npz", golden_data)
-            published = True
-        module_dir = generate_module(program.air, options, name, source, executorch_registration=False)
-        compiled = CompiledModel(name=name, module_dir=module_dir, inputs=program.inputs, outputs=program.outputs,
-                                 air=program.air, golden_data=golden_data)
-        compiled.write_manifest()
-    except BaseException:
-        if published:  # undo only this build's file; before that, the last good one was never touched
-            if kept is not None:
-                os.replace(kept, golden_data)
-            else:
-                golden_data.unlink(missing_ok=True)
-        raise
-    finally:
-        if staging is not None:
-            shutil.rmtree(staging, ignore_errors=True)
+    out_dir = Path(options.output_dir).expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # The module's lock covers the golden data as well as the module: another build of this module waits until
+    # this one has published its file and kept it, or put the last good one back.
+    with module_lock(out_dir, name):
+        golden_data = staging = kept = None
+        published = False  # whether <name>_golden.npz now holds this build's data
+        if test_inputs is not None:
+            arrays = golden_arrays(quantized, program.inputs, program.outputs, test_inputs)
+            golden_data = out_dir / f"{name}_golden.npz"
+            # heliaAOT reads the golden data under its final name, which its report and saved configuration
+            # show. The last good module's file is kept as a hard link and put back if heliaAOT rejects this
+            # build; the new one is written beside it and moved in atomically. Even a process killed outright
+            # leaves a complete file there.
+            staging = Path(tempfile.mkdtemp(prefix=f".{name}_golden.", dir=out_dir))
+            # A string: the settings travel and are compared as JSON.
+            test = {**options.extra.get("test", {}), "enabled": True, "golden_data": str(golden_data)}
+            options = replace(options, extra={**options.extra, "test": test})
+        try:
+            if golden_data is not None:
+                if golden_data.exists():
+                    backup = staging / "kept.npz"
+                    try:
+                        os.link(golden_data, backup)
+                    except OSError:  # a file system without hard links
+                        shutil.copy2(golden_data, backup)
+                    kept = backup  # only once complete: a failed copy is never put back
+                np.savez(staging / "new.npz", **arrays)
+                os.replace(staging / "new.npz", golden_data)
+                published = True
+            module_dir = generate_module(program.air, options, name, source, executorch_registration=False,
+                                         locked=True)
+            compiled = CompiledModel(name=name, module_dir=module_dir, inputs=program.inputs, outputs=program.outputs,
+                                     air=program.air, golden_data=golden_data)
+            compiled.write_manifest()
+        except BaseException:
+            if published:  # undo only this build's file; before that, the last good one was never touched
+                if kept is not None:
+                    os.replace(kept, golden_data)
+                else:
+                    golden_data.unlink(missing_ok=True)
+            raise
+        finally:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
     return compiled

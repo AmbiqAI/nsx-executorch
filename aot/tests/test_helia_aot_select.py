@@ -307,6 +307,20 @@ def test_cli_auto_lowers_without_helia_aot_when_its_modules_were_built_with_othe
     assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file() and p.parent != out} == before
 
 
+def test_cli_auto_lowers_without_helia_aot_over_a_delegate_module_of_the_same_name(covered_pt2, tmp_path, capsys):
+    # A module build named like a delegate's module (--name) would replace the module a PTE uses. With a test case
+    # its settings name the golden data, which the settings check must compare like any other setting, so auto
+    # lowers without heliaAOT instead of failing on the comparison.
+    out = tmp_path / "out"
+    assert _compile(covered_pt2, tmp_path, "--helia-aot", "delegate") == 0
+    (delegate_module,) = [p.name for p in out.iterdir() if p.is_dir()]
+    capsys.readouterr()
+    assert _compile(covered_pt2, tmp_path, "--helia-aot", "auto", "--name", delegate_module,
+                    "--test-case", "random:1") == 0
+    assert not load_sidecar(out / "model.pte")["requires_helia_aot"]
+    assert "heliaAOT could not compile" in capsys.readouterr().err
+
+
 def test_auto_lowers_a_model_to_the_edge_dialect_once(tmp_path, monkeypatch):
     # The coverage check and the delegate share one edge program.
     import executorch.exir

@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -263,7 +264,13 @@ def convert_air(air_model, cfg):
 
 
 def generate_module(
-    air_model, options: HeliaAotOptions, name: str, source: ProgramSource, *, executorch_registration: bool = True
+    air_model,
+    options: HeliaAotOptions,
+    name: str,
+    source: ProgramSource,
+    *,
+    executorch_registration: bool = True,
+    locked: bool = False,
 ) -> Path:
     """Run heliaAOT on `air_model` and write the NSX module `<output_dir>/<name>`.
 
@@ -274,14 +281,15 @@ def generate_module(
     HeliaAotBackend; without it (compile_model), it is a plain heliaAOT module.
 
     The module's lock is held from checking the settings an earlier build wrote until this build has written its
-    own, so two exports into one output_dir cannot both pass the check and then write over each other.
+    own, so two exports into one output_dir cannot both pass the check and then write over each other. With
+    locked, the caller holds it already (``module_lock``), around more of the build than this function.
     """
     from helia_aot import ConvertArgs
     from helia_aot.defines import ModuleType
 
     out_dir = Path(options.output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    with _module_lock(out_dir, name):
+    with contextlib.nullcontext() if locked else module_lock(out_dir, name):
         _check_settings(out_dir / name, name, options)
         air_model.name = name
         args = dict(options.extra)
@@ -304,7 +312,7 @@ def generate_module(
 
 
 @contextmanager
-def _module_lock(out_dir: Path, name: str):
+def module_lock(out_dir: Path, name: str):
     """Hold an exclusive lock on the module `name` in `out_dir`, for this process and others, until the block ends.
 
     The lock is the file ``.<name>.lock`` next to the module, which stays: removing it would let a waiting export
