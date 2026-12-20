@@ -386,6 +386,44 @@ def test_the_trial_cut_gives_each_partition_its_own_copy_of_a_shared_constant(tm
     assert refused == {}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="probes the lock with fcntl")
+def test_a_module_is_locked_from_the_settings_check_until_its_settings_are_written(tmp_path, monkeypatch):
+    # Two exports of one program into one directory both name its modules the same. Each holds the module's lock
+    # from checking the settings it was built with until it has written its own, so the second checks against
+    # what the first wrote instead of both passing the check and writing over each other.
+    import fcntl
+
+    from nsx_cortex_m.helia_aot import codegen
+
+    held = []
+
+    def locked(name):
+        with open(tmp_path / f".{name}.lock", "a+b") as other:  # another open file: flock does not share with it
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(other, fcntl.LOCK_UN)
+            return False
+
+    check, register = codegen._check_settings, codegen._write_registration
+
+    def checking(module_dir, name, options):
+        held.append(("check", locked(name)))
+        return check(module_dir, name, options)
+
+    def registering(module_dir, name, *args):
+        held.append(("register", locked(name)))
+        return register(module_dir, name, *args)
+
+    monkeypatch.setattr(codegen, "_check_settings", checking)
+    monkeypatch.setattr(codegen, "_write_registration", registering)
+    model, inputs = CASES["conv3x3_relu"]
+    (blob,) = _blobs(_delegated(_quantized(model, inputs), inputs, tmp_path))
+    assert held == [("check", True), ("register", True)]
+    assert not locked(blob.module), "released once the module is written"
+
+
 def test_each_partition_is_named_by_the_saved_program(tmp_path):
     # The quantized program is saved next to the modules; each partition's module name and heliaAOT plan name it by
     # that file's SHA-256 and the partition's index, so the plan records which program each module came from.
