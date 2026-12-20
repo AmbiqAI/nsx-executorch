@@ -104,6 +104,12 @@ class HeliaAotOptions:
     debug_program: bool = False
     extra: dict = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # The prefix names files in output_dir and starts each module's C identifier: checked before anything
+        # is written, so a prefix such as "../x" cannot place the saved program outside output_dir.
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", self.module_prefix):
+            raise ValueError(f"module_prefix {self.module_prefix!r} is not a C identifier ([A-Za-z_][A-Za-z0-9_]*)")
+
 
 #: Node metadata that records how a program was traced, not what it computes. PyTorch writes it differently on
 #: every export of the same model, so a saved program is only reproducible without it.
@@ -224,11 +230,9 @@ def source_from_specs(specs) -> ProgramSource:
 
 
 def module_name_for(source, prefix: str) -> str:
-    """The partition's C identifier: prefix, the program file's digest and the partition's index."""
-    name = f"{prefix}_{source.sha256[:10]}_{source.subgraph}"
-    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
-        raise ValueError(f"module_prefix {prefix!r} does not make a C identifier")
-    return name
+    """The partition's C identifier: prefix (which HeliaAotOptions checks is one), the program file's digest and the
+    partition's index."""
+    return f"{prefix}_{source.sha256[:10]}_{source.subgraph}"
 
 
 def generate_module(air_model, options: HeliaAotOptions, name: str, source: ProgramSource) -> Path:
@@ -242,6 +246,7 @@ def generate_module(air_model, options: HeliaAotOptions, name: str, source: Prog
 
     out_dir = Path(options.output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    _check_settings(out_dir / name, name, options)
     air_model.name = name
     args = dict(options.extra)
     cfg = ConvertArgs(**args) if args else ConvertArgs()
@@ -260,7 +265,40 @@ def generate_module(air_model, options: HeliaAotOptions, name: str, source: Prog
     AotConverter(config=cfg).convert(air_model)
     module_dir = out_dir / name
     _write_registration(module_dir, name, len(air_model.input_ids), len(air_model.output_ids))
+    (module_dir / _SETTINGS_FILE).write_text(json.dumps(_settings(options), sort_keys=True) + "\n")
     return module_dir
+
+
+#: The heliaAOT settings a module was generated with, kept in the module.
+_SETTINGS_FILE = Path("et") / "settings.json"
+
+
+def _settings(options: HeliaAotOptions) -> dict:
+    return {"platform": options.platform, "extra": options.extra}
+
+
+def _check_settings(module_dir: Path, name: str, options: HeliaAotOptions) -> None:
+    """Refuse to replace a module generated with other settings.
+
+    A module's name comes from the program and the partition alone, so exporting the same program into the same
+    output_dir for another platform, or with other heliaAOT settings, would replace the module an earlier PTE was
+    exported against, and that PTE would then run it. A module without the settings file is replaced as before.
+    """
+    path = module_dir / _SETTINGS_FILE
+    if not path.is_file():
+        return
+    try:
+        existing = json.loads(path.read_text())
+    except ValueError:
+        return
+    wanted = json.loads(json.dumps(_settings(options)))  # as JSON reads it back (tuples become lists)
+    if existing != wanted:
+        raise ValueError(
+            f"heliaAOT module {name} in {module_dir.parent} was generated with platform "
+            f"{existing.get('platform')!r} and settings {existing.get('extra')!r}; this export asks for platform "
+            f"{options.platform!r} and settings {options.extra!r}. Export into another output_dir, or use another "
+            "module_prefix, or delete the module to rebuild it"
+        )
 
 
 def _write_registration(module_dir: Path, name: str, num_inputs: int, num_outputs: int) -> None:

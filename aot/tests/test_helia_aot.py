@@ -317,6 +317,31 @@ def test_a_partition_heliaaot_refuses_at_its_boundary_gives_up_only_the_refused_
     assert "cortex_m::pad.out" in ops["cortex_m"] and "cortex_m::quantized_conv2d.out" not in ops["cortex_m"]
 
 
+def test_a_module_prefix_that_is_not_an_identifier_writes_nothing(tmp_path):
+    # The prefix names files in output_dir: one that is not a C identifier (here a path) is refused before anything
+    # is written, inside output_dir or out of it.
+    out = tmp_path / "modules"
+    with pytest.raises(ValueError, match="module_prefix"):
+        HeliaAotOptions(output_dir=out, module_prefix="../escaped")
+    assert not tmp_path.joinpath("escaped").exists() and not out.exists()
+
+
+def test_a_module_rebuilt_with_other_settings_is_refused(tmp_path):
+    # A module's name comes from the program alone. Exporting the same program into the same directory for another
+    # platform would replace the module the first PTE was exported against: refused, and the module is left as is.
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    (blob,) = _blobs(_delegated(quantized, inputs, tmp_path, platform="apollo4p_evb"))
+    module = tmp_path / blob.module
+    before = {p.relative_to(module): p.read_bytes() for p in module.rglob("*") if p.is_file()}
+    with pytest.raises(Exception, match="apollo4p_evb"):
+        _delegated(quantized, inputs, tmp_path, platform="apollo510_evb")
+    after = {p.relative_to(module): p.read_bytes() for p in module.rglob("*") if p.is_file()}
+    assert after == before, "the first export's module is unchanged"
+    # The same settings again rebuild it in place.
+    _delegated(quantized, inputs, tmp_path, platform="apollo4p_evb")
+
+
 def test_each_partition_is_named_by_the_saved_program(tmp_path):
     # The quantized program is saved next to the modules; each partition's module name and heliaAOT plan name it by
     # that file's SHA-256 and the partition's index, so the plan records which program each module came from.
