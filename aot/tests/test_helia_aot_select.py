@@ -439,6 +439,35 @@ def test_a_test_case_takes_its_one_sample_without_making_or_reading_the_others(t
         _calibration(str(path), example)
 
 
+def test_a_test_case_sample_does_not_keep_its_npz_batch_in_memory(tmp_path, monkeypatch):
+    # The one sample of --test-case is held while the module compiles: a view of its batch would keep every row.
+    import gc
+    import weakref
+
+    import numpy as np
+
+    from nsx_cortex_m import cli
+
+    path = tmp_path / "samples.npz"
+    np.savez(path, a=np.zeros((3, 4, 8, 8), np.float32))
+    batches, load = [], np.load
+
+    class Recording:
+        def __init__(self, archive):
+            self.archive, self.files = archive, archive.files
+
+        def __getitem__(self, key):
+            batch = self.archive[key]
+            batches.append(weakref.ref(batch))
+            return batch
+
+    monkeypatch.setattr(np, "load", lambda *a, **k: Recording(load(*a, **k)))
+    (first,) = cli._calibration(str(path), (torch.zeros(1, 4, 8, 8),), limit=1)
+    gc.collect()
+    assert batches and all(ref() is None for ref in batches), "the batch outlives the sample taken from it"
+    assert tuple(first[0].shape) == (1, 4, 8, 8)
+
+
 def test_cli_test_case_with_no_sample_is_an_error(covered_pt2, tmp_path):
     import numpy as np
 

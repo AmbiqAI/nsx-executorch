@@ -102,6 +102,8 @@ def _calibration(spec: str, example: tuple, limit: "int | None" = None) -> list[
                 f"(N, *{tuple(example[0].shape[1:])})"
             )
         for row in batch[: None if limit is None else limit - len(samples)]:
+            # With a limit, copied: a view would keep the whole batch in memory for the few rows used.
+            row = row if limit is None else row.copy()
             samples.append((torch.from_numpy(row[None, ...]).float(),))
     return samples
 
