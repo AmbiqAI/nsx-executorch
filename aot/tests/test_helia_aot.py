@@ -28,8 +28,12 @@ import pytest
 import torch
 
 # The delegate needs heliaAOT's PT2E front end (heliaAOT 1.14 and later); without it these
-# tests skip. test_helia_aot_runtime.py holds the ones that need no heliaAOT.
-pytest.importorskip("helia_aot.converters.pt2e")
+# tests skip, except in CI (CI set), which installs heliaAOT: there a missing front end fails
+# the run. test_helia_aot_runtime.py holds the tests that need no heliaAOT.
+if os.environ.get("CI"):
+    import helia_aot.converters.pt2e  # noqa: F401
+else:
+    pytest.importorskip("helia_aot.converters.pt2e")
 
 from executorch.backends.cortex_m.target_config import CortexM, CortexMTargetConfig  # noqa: E402
 

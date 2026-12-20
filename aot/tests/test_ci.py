@@ -5,8 +5,13 @@
 # CI tests the delegate against the heliaAOT that users get from the helia-aot extra: the extra is capped while
 # heliaAOT's PT2E front end is provisional, so a wider range in CI would test a release users cannot install.
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -16,3 +21,21 @@ def test_ci_installs_the_helia_aot_range_the_extra_allows():
     installed = re.findall(r'pip install "(helia-aot[^"]*)"', (ROOT / ".github" / "workflows" / "ci.yml").read_text())
     assert extra, "the helia-aot extra moved in aot/pyproject.toml"
     assert installed == [extra.group(1)]
+
+
+@pytest.mark.parametrize(("ci", "outcome"), [("true", "error"), ("", "skipped")])
+def test_ci_fails_rather_than_skips_without_the_heliaaot_front_end(tmp_path, ci, outcome):
+    # Off CI the delegate's tests skip without heliaAOT's PT2E front end. CI installs heliaAOT, so there a missing
+    # front end (a release without it, or a broken install) has to fail the run, not pass it by skipping every test.
+    (tmp_path / "sitecustomize.py").write_text('import sys\nsys.modules["helia_aot.converters.pt2e"] = None\n')
+    env = {**os.environ, "CI": ci, "PYTHONPATH": os.pathsep.join([str(tmp_path), os.environ.get("PYTHONPATH", "")])}
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--collect-only", "-rs",
+         str(ROOT / "aot" / "tests" / "test_helia_aot.py")],
+        cwd=ROOT, env=env, capture_output=True, text=True)
+    if outcome == "error":
+        assert run.returncode not in (0, 5), run.stdout[-2000:]
+        assert "helia_aot.converters.pt2e" in run.stdout
+    else:
+        assert run.returncode in (0, 5), run.stdout[-2000:]
+        assert "SKIPPED" in run.stdout
