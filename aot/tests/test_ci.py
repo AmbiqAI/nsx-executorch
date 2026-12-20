@@ -48,3 +48,13 @@ def test_the_package_requires_the_executorch_release_ci_installs():
     installed = re.findall(r"pip install executorch==(\S+)", (ROOT / ".github" / "workflows" / "ci.yml").read_text())
     assert required, "the executorch requirement moved in aot/pyproject.toml"
     assert installed == [required.group(1)]
+
+
+def test_the_readme_installs_the_cmsis_nn_bindings_ci_installs():
+    # ExecuTorch's Cortex-M backend imports the cmsis_nn Python bindings, which no package on PyPI provides: the
+    # README's install steps give the revision CI builds them from.
+    pin = re.compile(r'"cmsis_nn @ (git\+https://github\.com/ARM-software/CMSIS-NN\.git@[0-9a-f]{40})"')
+    readme = pin.findall((ROOT / "README.md").read_text())
+    ci = pin.findall((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    assert ci, "CI no longer installs cmsis_nn from CMSIS-NN"
+    assert readme == ci

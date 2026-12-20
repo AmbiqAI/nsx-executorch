@@ -131,6 +131,21 @@ The CLI is file-in/file-out: the user runs `torch.export.save()` in their
 own training environment and hands the `.pt2` artifact to the tool — no
 model code executes here.
 
+ExecuTorch's Cortex-M backend imports the `cmsis_nn` Python bindings, which
+are not on PyPI. Install them from the CMSIS-NN revision ExecuTorch v1.3
+vendors, as CI does, then the package (add `[helia-aot]` for the heliaAOT
+delegate below):
+
+```sh
+pip install "scikit-build-core[pyproject]>=0.7,<0.8" "pybind11>=2.10"
+pip install --no-deps --no-build-isolation \
+  "cmsis_nn @ git+https://github.com/ARM-software/CMSIS-NN.git@d933672e7ca97eec70ef43230baee7b20c2a28ae"
+pip install "./aot[helia-aot]"
+```
+
+The pinned CMSIS-NN revision needs scikit-build-core older than 0.8, hence
+`--no-build-isolation` against the release installed first.
+
 ```sh
 helia-torch compile model.pt2 --provider ns --calibrate calib.npz
 helia-torch report  model.pte    # kernel lowering report from the sidecar
@@ -213,9 +228,12 @@ from nsx_cortex_m.export import export
 from nsx_cortex_m.helia_aot import HeliaAotOptions
 
 result = export(model, example_inputs, kernel_provider="ns",
-                helia_aot=HeliaAotOptions(output_dir="build/helia_aot"))  # pip install 'helia-torch[helia-aot]'
+                helia_aot=HeliaAotOptions(output_dir="build/helia_aot"))
 result.write_pte("model.pte")
 ```
+
+This needs helia-torch with its `helia-aot` extra and the `cmsis_nn` bindings: see the install steps under
+[helia-torch CLI and PTE sidecars](#helia-torch-cli-and-pte-sidecars).
 
 **What gets delegated.** The partitioner runs on the quantized edge program before the NS passes, where each
 int8 operator is still `dequantize -> aten op -> quantize`. heliaAOT's PT2E front end
