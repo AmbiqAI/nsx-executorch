@@ -57,6 +57,10 @@ def test_the_registry_counts_the_modules_it_turned_away(tmp_path):
         "    if (nsx_helia_aot_register(&a) != 0 || nsx_helia_aot_dropped() != 0) return 2;\n"
         "    if (nsx_helia_aot_register(&c) != -1 || nsx_helia_aot_dropped() != 1) return 3;\n"
         '    if (nsx_helia_aot_find("c") != 0 || nsx_helia_aot_capacity() != 2) return 4;\n'
+        # A lookup that misses while the table is full is counted, so the runtime can tell whether the method it
+        # loads named a module the table turned away. A lookup that finds its module is not.
+        "    if (nsx_helia_aot_missed_while_full() != 1) return 5;\n"
+        '    if (nsx_helia_aot_find("a") == 0 || nsx_helia_aot_missed_while_full() != 1) return 6;\n'
         "    return 0;\n"
         "}\n"
     )
@@ -66,3 +70,49 @@ def test_the_registry_counts_the_modules_it_turned_away(tmp_path):
         str(REPO / "src" / "nsx_helia_aot_registry.c"), "-o", str(exe),
     ], check=True)
     assert subprocess.run([str(exe)]).returncode == 0
+
+
+def test_a_registry_that_was_never_full_counts_no_misses(tmp_path):
+    # A module the PTE names but the firmware does not link is a missing module, not a full registry.
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no host C compiler")
+    main = tmp_path / "main.c"
+    main.write_text(
+        '#include "nsx_helia_aot.h"\n'
+        "int main(void) {\n"
+        '    if (nsx_helia_aot_find("absent") != 0) return 1;\n'
+        "    return nsx_helia_aot_missed_while_full() == 0 ? 0 : 2;\n"
+        "}\n"
+    )
+    exe = tmp_path / "registry"
+    subprocess.run([
+        cc, "-std=c11", f"-I{REPO / 'includes-api'}", str(main), str(REPO / "src" / "nsx_helia_aot_registry.c"),
+        "-o", str(exe),
+    ], check=True)
+    assert subprocess.run([str(exe)]).returncode == 0
+
+
+@pytest.mark.parametrize(("num_inputs", "num_outputs", "size", "fits"), [
+    (1, 1, 32, True),               # 16-byte header, 16 bytes of contract
+    (1, 1, 31, False),              # one byte short
+    (1 << 29, 0, 24, False),        # 8 * 2^29 wraps to 0 in 32 bits
+    (0xFFFFFFFF, 1, 24, False),     # the count's sum wraps to 0
+    (0xFFFFFFFF, 0xFFFFFFFF, 24, False),
+])
+def test_the_blob_bounds_check_counts_without_wrapping(tmp_path, num_inputs, num_outputs, size, fits):
+    # src/helia_aot_backend.cpp checks a blob's tensor counts against its size with this function; counts come
+    # from the blob, so neither their sum nor 8 times it may wrap.
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no host C compiler")
+    main = tmp_path / "main.c"
+    main.write_text(
+        '#include "nsx_helia_aot_blob.h"\n'
+        "int main(void) {\n"
+        f"    return nsx_helia_aot_contract_fits({size}u, 16u, {num_inputs}u, {num_outputs}u) ? 0 : 1;\n"
+        "}\n"
+    )
+    exe = tmp_path / "fits"
+    subprocess.run([cc, "-std=c11", f"-I{REPO / 'src'}", str(main), "-o", str(exe)], check=True)
+    assert (subprocess.run([str(exe)]).returncode == 0) == fits

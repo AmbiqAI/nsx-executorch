@@ -74,6 +74,7 @@ class HeliaAotBackend(BackendDetails):
             inputs=tuple(_contract(p, t) for p, t in zip(placeholders, imported.inputs, strict=True)),
             outputs=tuple(_contract(o, t) for o, t in zip(outputs, imported.outputs, strict=True)),
         )
+        processed = blob.pack()  # refuses a name the runtime cannot read, before heliaAOT writes the module
         module_dir = generate_module(air, options, name, source)
         logger.info("helia-aot: partition -> %s (%d AIR operators) at %s", name, len(air.operators), module_dir)
-        return PreprocessResult(processed_bytes=blob.pack())
+        return PreprocessResult(processed_bytes=processed)

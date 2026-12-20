@@ -284,9 +284,10 @@ jobs:
           pip install "scikit-build-core[pyproject]>=0.7,<0.8" "pybind11>=2.10"
           pip install --no-deps --no-build-isolation \
             "cmsis_nn @ git+https://github.com/ARM-software/CMSIS-NN.git@d933672e7ca97eec70ef43230baee7b20c2a28ae"
-          # helia-aot delegate (aot/nsx_cortex_m/helia_aot): heliaAOT itself, and ns-cmsis-nn sources for
-          # the host bit-exactness tests of the generated code.
-          pip install "helia-aot>=1.5,<2"
+          # helia-aot delegate (aot/nsx_cortex_m/helia_aot): heliaAOT itself, in the range the helia-aot extra
+          # allows (aot/tests/test_ci.py keeps the two in step), and ns-cmsis-nn sources for the host
+          # bit-exactness tests of the generated code.
+          pip install "helia-aot>=1.14,<1.15"
           git clone --quiet --branch v7.47.0 --depth 1 \
             https://github.com/AmbiqAI/ns-cmsis-nn.git build/providers/ns-cmsis-nn-7.47
 

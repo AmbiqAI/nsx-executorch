@@ -30,8 +30,12 @@ import pytest
 import torch
 
 # The delegate needs heliaAOT's PT2E front end (heliaAOT 1.14 and later); without it these
-# tests skip. test_helia_aot_runtime.py holds the ones that need no heliaAOT.
-pytest.importorskip("helia_aot.converters.pt2e")
+# tests skip, except in CI (CI set), which installs heliaAOT: there a missing front end fails
+# the run. test_helia_aot_runtime.py holds the tests that need no heliaAOT.
+if os.environ.get("CI"):
+    import helia_aot.converters.pt2e  # noqa: F401
+else:
+    pytest.importorskip("helia_aot.converters.pt2e")
 
 from executorch.backends.cortex_m.target_config import CortexM, CortexMTargetConfig  # noqa: E402
 from helia_aot.converters.pt2e.graph import dim_order  # noqa: E402
@@ -46,6 +50,7 @@ from nsx_cortex_m.helia_aot import (  # noqa: E402
     TensorContract,
     compile_model,
 )
+from nsx_cortex_m.helia_aot.blob import SCALAR_TYPES  # noqa: E402
 from nsx_cortex_m.manifest import build_manifest  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
@@ -164,6 +169,17 @@ def _host_options(out_dir: Path) -> HeliaAotOptions:
 
 def _delegated(quantized, inputs, out_dir: Path):
     return export(quantized, inputs, kernel_provider="ns", target_config=TARGET, helia_aot=_host_options(out_dir))
+
+
+def test_a_module_name_too_long_for_the_runtime_leaves_no_module_behind(tmp_path):
+    # The runtime reads names of up to 63 bytes. <prefix>_<10-hex digest>_<partition> passes 63 at a 50-byte prefix:
+    # the export fails, and does so before heliaAOT writes the module.
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    opts = HeliaAotOptions(output_dir=tmp_path, platform="apollo4p_evb", module_prefix="p" * 60)
+    with pytest.raises(Exception, match="shorter module_prefix"):
+        export(quantized, inputs, kernel_provider="ns", target_config=TARGET, helia_aot=opts)
+    assert not [p for p in tmp_path.iterdir() if p.is_dir()], "no module directory is left"
 
 
 def _boundaries(result):
@@ -325,6 +341,36 @@ def test_a_partition_heliaaot_refuses_at_its_boundary_gives_up_only_the_refused_
     assert blob.inputs == (TensorContract(1, 144),) and blob.outputs == (TensorContract(1, 288),)
     ops = build_manifest(result, result.executorch_program.buffer, "ns")["operators"]
     assert "cortex_m::pad.out" in ops["cortex_m"] and "cortex_m::quantized_conv2d.out" not in ops["cortex_m"]
+
+
+def test_a_module_prefix_that_is_not_an_identifier_writes_nothing(tmp_path):
+    # The prefix names files in output_dir: one that is not a C identifier (here a path) is refused before anything
+    # is written, inside output_dir or out of it.
+    out = tmp_path / "modules"
+    with pytest.raises(ValueError, match="module_prefix"):
+        HeliaAotOptions(output_dir=out, module_prefix="../escaped")
+    assert not tmp_path.joinpath("escaped").exists() and not out.exists()
+
+
+def test_a_module_rebuilt_with_other_settings_is_refused(tmp_path):
+    # A module's name comes from the program alone. Exporting the same program into the same directory for another
+    # platform would replace the module the first PTE was exported against: refused, and the module is left as is.
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+
+    def delegated(platform):
+        opts = HeliaAotOptions(output_dir=tmp_path, platform=platform)
+        return export(quantized, inputs, kernel_provider="ns", target_config=TARGET, helia_aot=opts)
+
+    (blob,) = _blobs(delegated("apollo4p_evb"))
+    module = tmp_path / blob.module
+    before = {p.relative_to(module): p.read_bytes() for p in module.rglob("*") if p.is_file()}
+    with pytest.raises(Exception, match="apollo4p_evb"):
+        delegated("apollo510_evb")
+    after = {p.relative_to(module): p.read_bytes() for p in module.rglob("*") if p.is_file()}
+    assert after == before, "the first export's module is unchanged"
+    # The same settings again rebuild it in place.
+    delegated("apollo4p_evb")
 
 
 def test_each_partition_is_named_by_the_saved_program(tmp_path):
@@ -582,6 +628,11 @@ def test_bit_exact_on_host(name, tmp_path, ns_cmsis_nn_lib):
     assert set(ops["cortex_m"]) <= {"cortex_m::quantize_per_tensor.out", "cortex_m::dequantize_per_tensor.out"}
     assert not ops["cortex_m_ns"] and not ops["portable"], ops
     q_nodes, dq_nodes = _boundaries(delegated)
+    # The blob's tensor contract is what the firmware checks the module against (the host runner below does not
+    # read it): one int8 entry per tensor crossing the delegate boundary, in argument order, of that tensor's size.
+    assert blob.inputs == tuple(TensorContract(SCALAR_TYPES["int8"], q.meta["val"].numel()) for q in q_nodes)
+    assert blob.outputs == tuple(
+        TensorContract(SCALAR_TYPES["int8"], dq.args[0].meta["val"].numel()) for dq in dq_nodes)
     in_bounds = [_Boundary(*map(float, q.args[1:2]), *map(int, q.args[2:5]), dim_order(q.meta["val"]))
                  for q in q_nodes]
     out_bounds = [_Boundary(*map(float, dq.args[1:2]), *map(int, dq.args[2:5]), dim_order(dq.args[0].meta["val"]))
