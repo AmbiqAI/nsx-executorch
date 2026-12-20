@@ -402,6 +402,15 @@ expect(provider.explicit_auto "${explicit_auto_provider}" ns)
 # Included under CMP0126 OLD, creating the cache entry must not drop the ns the sidecars selected.
 configure_provider(old_policy old_policy "-DSIDECARS=${WORK}/wants_ns.pte.json" -DPOLICY_VERSION=3.20)
 expect(provider.old_policy "${old_policy_provider}" ns)
+# An app's normal set(NSX_EXECUTORCH_REGISTER_ALL_OPS ON) before the include must survive the helper creating its
+# cache entry, under the policies of the app's cmake_minimum_required (CMP0126 OLD before 3.21, NEW after).
+foreach(_version 3.20 3.24)
+  configure_provider(preset_${_version} preset_all_${_version} "-DSIDECARS=${WORK}/wants_ns.pte.json"
+                     -DPOLICY_VERSION=${_version} -DPRESET_REGISTER_ALL=ON)
+  if(NOT preset_${_version}_text MATCHES "cortex_m_list=\\[\\]")
+    _fail("register_all.preset_${_version}: the app's ON was dropped: ${preset_${_version}_text}")
+  endif()
+endforeach()
 
 # -- what a select list registers: only an empty list means all ---------------
 # CMakeLists.txt decides ALL, NONE or a checked LIST with this function. Values

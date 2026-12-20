@@ -31,8 +31,17 @@ if(CMAKE_VERSION VERSION_LESS 3.19)
 endif()
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
+  # Under CMP0126 OLD (an app whose cmake_minimum_required is before 3.21), creating the cache entry removes a
+  # normal variable of the same name, which is how an app presets the option: keep the app's value.
+  if(DEFINED NSX_EXECUTORCH_REGISTER_ALL_OPS)
+    set(_nsx_executorch_register_all_preset "${NSX_EXECUTORCH_REGISTER_ALL_OPS}")
+  endif()
   set(NSX_EXECUTORCH_REGISTER_ALL_OPS OFF CACHE BOOL
       "With nsx_executorch_configure_from_sidecars(): register every cortex_m:: and cortex_m_ns:: operator, not only the ones the sidecars list (firmware that loads arbitrary models)")
+  if(DEFINED _nsx_executorch_register_all_preset)
+    set(NSX_EXECUTORCH_REGISTER_ALL_OPS "${_nsx_executorch_register_all_preset}")
+    unset(_nsx_executorch_register_all_preset)
+  endif()
 endif()
 
 # Append the JSON string array at <json> <key...> to the list <out_var>.
