@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -288,13 +289,7 @@ def _module_lock(out_dir: Path, name: str):
         if os.name == "nt":
             import msvcrt
 
-            lock.seek(0)
-            while True:
-                try:
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # gives up after 10 s: try again
-                    break
-                except OSError:
-                    continue
+            _lock_with_msvcrt(lock, msvcrt)
             try:
                 yield
             finally:
@@ -308,6 +303,21 @@ def _module_lock(out_dir: Path, name: str):
                 yield
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _lock_with_msvcrt(lock, msvcrt) -> None:
+    """Lock the first byte of the open file `lock` with ``msvcrt.locking()``, waiting as long as another process
+    holds it. ``locking()`` gives up after 10 seconds of contention with EDEADLOCK, so that is tried again; any other
+    error is raised, since waiting would not clear it."""
+    timeout = getattr(errno, "EDEADLOCK", errno.EDEADLK)
+    lock.seek(0)
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            return
+        except OSError as err:
+            if err.errno != timeout:
+                raise
 
 
 #: The heliaAOT settings a module was generated with, kept in the module.

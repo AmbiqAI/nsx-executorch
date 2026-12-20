@@ -134,3 +134,42 @@ def test_the_runtime_accepts_only_int8_contract_entries(tmp_path, scalar_type, a
     exe = tmp_path / "types"
     subprocess.run([cc, "-std=c11", f"-I{REPO / 'src'}", str(main), "-o", str(exe)], check=True)
     assert (subprocess.run([str(exe)]).returncode == 0) == accepted
+
+
+class _FakeMsvcrt:
+    """msvcrt.locking() as Windows behaves: raises the errors given, then locks."""
+
+    LK_LOCK, LK_UNLCK = 1, 0
+
+    def __init__(self, *errors):
+        self.errors, self.calls = list(errors), 0
+
+    def locking(self, fileno, mode, nbytes):
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+
+
+def test_the_windows_module_lock_waits_again_after_a_timeout(tmp_path):
+    # msvcrt.locking() gives up after 10 s of contention with EDEADLOCK: another export holds the lock, so wait on.
+    import errno
+
+    from nsx_cortex_m.helia_aot.codegen import _lock_with_msvcrt
+
+    timeout = getattr(errno, "EDEADLOCK", errno.EDEADLK)
+    msvcrt = _FakeMsvcrt(OSError(timeout, "Resource deadlock avoided"), OSError(timeout, "Resource deadlock avoided"))
+    with open(tmp_path / ".m.lock", "a+b") as lock:
+        _lock_with_msvcrt(lock, msvcrt)
+    assert msvcrt.calls == 3
+
+
+def test_the_windows_module_lock_raises_other_errors(tmp_path):
+    # Any other error will not go away by waiting: retrying it would hang the export.
+    import errno
+
+    from nsx_cortex_m.helia_aot.codegen import _lock_with_msvcrt
+
+    msvcrt = _FakeMsvcrt(OSError(errno.EBADF, "Bad file descriptor"))
+    with open(tmp_path / ".m.lock", "a+b") as lock, pytest.raises(OSError, match="Bad file descriptor"):
+        _lock_with_msvcrt(lock, msvcrt)
+    assert msvcrt.calls == 1
