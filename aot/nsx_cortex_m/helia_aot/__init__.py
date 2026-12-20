@@ -26,6 +26,7 @@ _EXPORTS = {
     "DelegateBlob": "blob",
     "TensorContract": "blob",
     "HeliaAotOptions": "codegen",
+    "ModuleSettingsError": "codegen",
     "convert_air": "codegen",
     "AirProgram": "standalone",
     "CompiledModel": "standalone",

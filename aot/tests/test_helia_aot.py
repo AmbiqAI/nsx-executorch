@@ -46,6 +46,7 @@ from nsx_cortex_m.helia_aot import (  # noqa: E402
     DelegateBlob,
     HeliaAotOptions,
     IoTensor,
+    ModuleSettingsError,
     NotFullyDelegableError,
     TensorContract,
     compile_model,
@@ -365,7 +366,7 @@ def test_a_module_rebuilt_with_other_settings_is_refused(tmp_path):
     (blob,) = _blobs(delegated("apollo4p_evb"))
     module = tmp_path / blob.module
     before = {p.relative_to(module): p.read_bytes() for p in module.rglob("*") if p.is_file()}
-    with pytest.raises(Exception, match="apollo4p_evb"):
+    with pytest.raises(ModuleSettingsError, match="apollo4p_evb"):
         delegated("apollo510_evb")
     after = {p.relative_to(module): p.read_bytes() for p in module.rglob("*") if p.is_file()}
     assert after == before, "the first export's module is unchanged"
