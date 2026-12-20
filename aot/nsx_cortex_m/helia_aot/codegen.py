@@ -294,6 +294,13 @@ def generate_module(
     out_dir = Path(options.output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     with contextlib.nullcontext() if locked else module_lock(out_dir, name):
+        if not executorch_registration and (out_dir / name / _SETTINGS_FILE).is_file():
+            # Only the delegate writes the settings file. A plain module would replace that module's code and
+            # leave out the registration a PTE needs to run it, whatever the settings.
+            raise ModuleSettingsError(
+                f"{out_dir / name} is a delegate module, which an earlier PTE uses; build the module under "
+                "another name (--name) or into another directory, or delete the delegate module"
+            )
         _check_settings(out_dir / name, name, options)
         air_model.name = name
         args = dict(options.extra)

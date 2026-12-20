@@ -321,6 +321,22 @@ def test_cli_auto_lowers_without_helia_aot_over_a_delegate_module_of_the_same_na
     assert "heliaAOT could not compile" in capsys.readouterr().err
 
 
+def test_cli_module_named_like_a_delegate_module_with_the_same_settings_is_refused(covered_pt2, tmp_path, capsys):
+    # Even with the same platform and settings, a module build would replace a delegate module's code and drop
+    # the registration a PTE needs to run it: refused in the explicit modes, and auto lowers without heliaAOT.
+    out = tmp_path / "out"
+    assert _compile(covered_pt2, tmp_path, "--helia-aot", "delegate") == 0
+    (delegate_module,) = [p for p in out.iterdir() if p.is_dir()]
+    before = {p: p.read_bytes() for p in delegate_module.rglob("*") if p.is_file()}
+    with pytest.raises(SystemExit, match="delegate module"):
+        _compile(covered_pt2, tmp_path, "--helia-aot", "module", "--name", delegate_module.name)
+    capsys.readouterr()
+    assert _compile(covered_pt2, tmp_path, "--helia-aot", "auto", "--name", delegate_module.name) == 0
+    assert not load_sidecar(out / "model.pte")["requires_helia_aot"]
+    assert "delegate module" in capsys.readouterr().err
+    assert {p: p.read_bytes() for p in delegate_module.rglob("*") if p.is_file()} == before
+
+
 def test_auto_lowers_a_model_to_the_edge_dialect_once(tmp_path, monkeypatch):
     # The coverage check and the delegate share one edge program.
     import executorch.exir
