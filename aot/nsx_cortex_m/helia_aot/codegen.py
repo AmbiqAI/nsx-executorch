@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -270,31 +272,67 @@ def generate_module(
 
     With executorch_registration (the delegate), the module also registers itself with nsx-executorch's
     HeliaAotBackend; without it (compile_model), it is a plain heliaAOT module.
+
+    The module's lock is held from checking the settings an earlier build wrote until this build has written its
+    own, so two exports into one output_dir cannot both pass the check and then write over each other.
     """
     from helia_aot import ConvertArgs
     from helia_aot.defines import ModuleType
 
     out_dir = Path(options.output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    _check_settings(out_dir / name, name, options)
-    air_model.name = name
-    args = dict(options.extra)
-    cfg = ConvertArgs(**args) if args else ConvertArgs()
-    cfg.model.name = name
-    cfg.model.path = source.path
-    cfg.model.subgraph = source.subgraph
-    cfg.module.path = out_dir
-    cfg.module.name = name
-    cfg.module.prefix = name
-    cfg.module.type = ModuleType.NSX
-    cfg.platform.name = options.platform
-    cfg.force = True
-    convert_air(air_model, cfg)
-    module_dir = out_dir / name
-    if executorch_registration:
-        _write_registration(module_dir, name, len(air_model.input_ids), len(air_model.output_ids))
-        (module_dir / _SETTINGS_FILE).write_text(json.dumps(_settings(options), sort_keys=True) + "\n")
-    return module_dir
+    with _module_lock(out_dir, name):
+        _check_settings(out_dir / name, name, options)
+        air_model.name = name
+        args = dict(options.extra)
+        cfg = ConvertArgs(**args) if args else ConvertArgs()
+        cfg.model.name = name
+        cfg.model.path = source.path
+        cfg.model.subgraph = source.subgraph
+        cfg.module.path = out_dir
+        cfg.module.name = name
+        cfg.module.prefix = name
+        cfg.module.type = ModuleType.NSX
+        cfg.platform.name = options.platform
+        cfg.force = True
+        convert_air(air_model, cfg)
+        module_dir = out_dir / name
+        if executorch_registration:
+            _write_registration(module_dir, name, len(air_model.input_ids), len(air_model.output_ids))
+            (module_dir / _SETTINGS_FILE).write_text(json.dumps(_settings(options), sort_keys=True) + "\n")
+        return module_dir
+
+
+@contextmanager
+def _module_lock(out_dir: Path, name: str):
+    """Hold an exclusive lock on the module `name` in `out_dir`, for this process and others, until the block ends.
+
+    The lock is the file ``.<name>.lock`` next to the module, which stays: removing it would let a waiting export
+    and a new one lock two different files."""
+    with open(out_dir / f".{name}.lock", "a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # gives up after 10 s: try again
+                    break
+                except OSError:
+                    continue
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 #: The heliaAOT settings a module was generated with, kept in the module.

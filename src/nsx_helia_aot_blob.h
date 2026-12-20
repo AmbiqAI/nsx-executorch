@@ -28,4 +28,17 @@ static inline int nsx_helia_aot_contract_fits(size_t size, size_t offset, uint32
     return tensors <= (uint64_t)((size - offset) / 8u);
 }
 
+/* ExecuTorch's ScalarType::Char: the only element type heliaAOT modules read and write. */
+#define NSX_HELIA_AOT_SCALAR_TYPE_INT8 1u
+
+/*
+ * Whether a contract entry's element type is one a heliaAOT module takes. The
+ * load checks byte counts against the module, but element types only against
+ * the PTE, so a uint8 tensor of the right size would otherwise be read as int8.
+ */
+static inline int nsx_helia_aot_scalar_type_supported(uint8_t scalar_type)
+{
+    return scalar_type == NSX_HELIA_AOT_SCALAR_TYPE_INT8;
+}
+
 #endif /* NSX_HELIA_AOT_BLOB_H */

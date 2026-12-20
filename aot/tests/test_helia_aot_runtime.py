@@ -116,3 +116,21 @@ def test_the_blob_bounds_check_counts_without_wrapping(tmp_path, num_inputs, num
     exe = tmp_path / "fits"
     subprocess.run([cc, "-std=c11", f"-I{REPO / 'src'}", str(main), "-o", str(exe)], check=True)
     assert (subprocess.run([str(exe)]).returncode == 0) == fits
+
+
+@pytest.mark.parametrize(("scalar_type", "accepted"), [(1, True), (0, False), (2, False), (6, False)])
+def test_the_runtime_accepts_only_int8_contract_entries(tmp_path, scalar_type, accepted):
+    # heliaAOT modules read and write signed int8 (ExecuTorch's ScalarType::Char, 1). The runtime checks each
+    # tensor against the PTE's contract and the byte counts against the module, so a contract of uint8 (Byte, 0)
+    # tensors of the right size would otherwise pass both checks and be read as int8.
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no host C compiler")
+    main = tmp_path / "main.c"
+    main.write_text(
+        '#include "nsx_helia_aot_blob.h"\n'
+        f"int main(void) {{ return nsx_helia_aot_scalar_type_supported({scalar_type}u) ? 0 : 1; }}\n"
+    )
+    exe = tmp_path / "types"
+    subprocess.run([cc, "-std=c11", f"-I{REPO / 'src'}", str(main), "-o", str(exe)], check=True)
+    assert (subprocess.run([str(exe)]).returncode == 0) == accepted
