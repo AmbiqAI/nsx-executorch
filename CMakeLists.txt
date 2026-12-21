@@ -609,8 +609,10 @@ if(NSX_EXECUTORCH_ENABLE_HELIA_AOT)
       "nsx-executorch: NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS must be a positive integer, "
       "not '${NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS}'")
   endif()
-  target_compile_definitions(nsx_executorch PRIVATE
-    NSX_EXECUTORCH_ENABLE_HELIA_AOT
+  target_compile_definitions(nsx_executorch PRIVATE NSX_EXECUTORCH_ENABLE_HELIA_AOT)
+  # Public: nsx_helia_aot.h falls back to 8 without it, and an application that includes the header must see the
+  # capacity the registry was built with, which nsx_helia_aot_capacity() returns.
+  target_compile_definitions(nsx_executorch PUBLIC
     NSX_HELIA_AOT_MAX_MODELS=${NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS})
 endif()
 

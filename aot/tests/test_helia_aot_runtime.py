@@ -72,6 +72,36 @@ def test_the_registry_counts_the_modules_it_turned_away(tmp_path):
     assert subprocess.run([str(exe)]).returncode == 0
 
 
+def test_a_module_that_was_never_linked_is_not_a_full_registry(tmp_path):
+    # Once the table has turned one module away, a lookup for a module the firmware never linked is still a
+    # missing module: a larger registry would not load it.
+    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if cc is None:
+        pytest.skip("no host C compiler")
+    main = tmp_path / "main.c"
+    main.write_text(
+        '#include "nsx_helia_aot.h"\n'
+        "int main(void) {\n"
+        '    static const nsx_helia_aot_model_t a = {.name = "a"}, b = {.name = "b"}, c = {.name = "c"};\n'
+        "    if (nsx_helia_aot_register(&a) != 0 || nsx_helia_aot_register(&b) != -1) return 1;\n"
+        # The same module turned away again is still one module turned away.
+        "    if (nsx_helia_aot_register(&b) != -1 || nsx_helia_aot_dropped() != 1) return 2;\n"
+        '    if (nsx_helia_aot_find("never_linked") != 0 || nsx_helia_aot_missed_while_full() != 0) return 3;\n'
+        '    if (nsx_helia_aot_find("b") != 0 || nsx_helia_aot_missed_while_full() != 1) return 4;\n'
+        # More turned away than the table keeps names for: a missing name may be one of them.
+        "    if (nsx_helia_aot_register(&c) != -1 || nsx_helia_aot_dropped() != 2) return 5;\n"
+        '    if (nsx_helia_aot_find("never_linked") != 0 || nsx_helia_aot_missed_while_full() != 2) return 6;\n'
+        "    return 0;\n"
+        "}\n"
+    )
+    exe = tmp_path / "registry"
+    subprocess.run([
+        cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-DNSX_HELIA_AOT_MAX_MODELS=1", f"-I{REPO / 'includes-api'}",
+        str(main), str(REPO / "src" / "nsx_helia_aot_registry.c"), "-o", str(exe),
+    ], check=True)
+    assert subprocess.run([str(exe)]).returncode == 0
+
+
 def test_a_registry_that_was_never_full_counts_no_misses(tmp_path):
     # A module the PTE names but the firmware does not link is a missing module, not a full registry.
     cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")

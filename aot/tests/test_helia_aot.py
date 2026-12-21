@@ -19,6 +19,7 @@
 # otherwise).
 
 import json
+import operator
 import os
 import re
 import shutil
@@ -150,6 +151,11 @@ CASES = {
     "pad": (Fn(lambda m, x: F.pad(x, (1, 1, 2, 0))), (_cl(1, 8, 4, 4),)),
     "transpose": (Fn(lambda m, x: x.permute(0, 2, 1)), (torch.randn(1, 6, 10),)),
     "flatten_linear": (Fn(lambda m, x: m["l"](x.flatten(1)), l=torch.nn.Linear(8, 4)), (_cl(1, 8, 1, 1),)),
+    # two outputs of one size, returned in the reverse of the order they are computed in: a module that swapped
+    # its outputs, or a contract matched in producer order, would fail here
+    "two_outputs_reversed": (Fn(lambda m, x: (lambda a: (torch.relu(m["b"](x)), a))(m["a"](x)),
+                                a=torch.nn.Conv2d(4, 8, 3, padding=1), b=torch.nn.Conv2d(4, 8, 1)),
+                             (_cl(1, 4, 6, 6),)),
     # a whole model
     "kws_ds_cnn": (DsCnn(), (_cl(1, 1, 49, 10),)),
 }
@@ -197,6 +203,25 @@ def _boundaries(result):
     out = next(n for n in graph.nodes if n.op == "output")
     dq_nodes = list(out.args[0])
     return q_nodes, dq_nodes
+
+
+def _delegate_order(q_nodes, dq_nodes):
+    """The program's quantize and dequantize boundary nodes, reordered as the one delegate takes and returns them.
+
+    The program's inputs and outputs need not be in the delegate's order: a delegate returns its outputs in the
+    order its partition computes them, and the program picks each with a getitem. The module's buffers, and so the
+    host runner's files, follow the delegate."""
+    (call,) = {dq.args[0].args[0] for dq in dq_nodes}
+    assert "executorch_call_delegate" in str(call.target), call.target
+    outputs = [None] * len(dq_nodes)
+    for dq in dq_nodes:
+        getitem = dq.args[0]
+        assert getitem.target is operator.getitem, getitem.target
+        outputs[getitem.args[1]] = dq
+    arguments = list(call.args[1:])
+    inputs = sorted(q_nodes, key=arguments.index)
+    assert None not in outputs and len(inputs) == len(arguments)
+    return inputs, outputs
 
 
 def _blobs(result) -> list[DelegateBlob]:
@@ -664,24 +689,30 @@ class _Boundary:
     order: tuple[int, ...]
 
 
-def _run_trials(name, inputs, reference, in_bounds, out_bounds, run, tmp_path, trials=4):
-    """Feed `run` quantized random inputs and compare its int8 outputs with the reference kernels'."""
+def _run_trials(name, inputs, reference, in_bounds, out_bounds, run, tmp_path, trials=4, in_slots=None,
+                out_slots=None):
+    """Feed `run` quantized random inputs and compare its int8 outputs with the reference kernels'.
+
+    `in_bounds` and `out_bounds` are in the program's order. `in_slots[i]` is the runner's input file that program
+    input i goes to and `out_slots[o]` the runner's output file program output o comes from: a delegate's order,
+    which need not be the program's (by default they are the same)."""
+    in_slots = list(range(len(in_bounds))) if in_slots is None else in_slots
+    out_slots = list(range(len(out_bounds))) if out_slots is None else out_slots
     gen = torch.Generator().manual_seed(1234)
     for trial in range(trials):
         xs = [(torch.randn(x.shape, generator=gen) * (1 + trial)).to(
             memory_format=torch.channels_last if x.dim() == 4 and x.is_contiguous(memory_format=torch.channels_last)
             else torch.contiguous_format) for x in inputs]
-        in_paths, x_qs = [], []
-        for i, (x, b) in enumerate(zip(xs, in_bounds)):
+        in_paths, x_qs = [None] * len(xs), []
+        for x, b, slot in zip(xs, in_bounds, in_slots):
             x_q = torch.ops.cortex_m.quantize_per_tensor(x, b.scale, b.zp, b.qmin, b.qmax, torch.int8)
             x_qs.append(x_q)
-            path = tmp_path / f"in{i}.bin"
-            path.write_bytes(_physical_bytes(x_q, b.order))
-            in_paths.append(path)
+            in_paths[slot] = tmp_path / f"in{slot}.bin"
+            in_paths[slot].write_bytes(_physical_bytes(x_q, b.order))
         ys = reference.edge_module(*xs)
         ys = ys if isinstance(ys, (tuple, list)) else (ys,)
-        expected = []
-        for y, b in zip(ys, out_bounds):
+        expected = [None] * len(out_bounds)
+        for y, b, slot in zip(ys, out_bounds, out_slots):
             if name in KERNEL_ORACLES:
                 kernel, stride, pad = KERNEL_ORACLES[name]
                 assert (in_bounds[0].scale, in_bounds[0].zp) == (b.scale, b.zp), "pooling shares its input quantization"
@@ -694,7 +725,7 @@ def _run_trials(name, inputs, reference, in_bounds, out_bounds, run, tmp_path, t
             else:
                 y_q = torch.clamp(torch.round(y / b.scale) + b.zp, b.qmin, b.qmax).to(torch.int8)
                 assert torch.equal((y_q.float() - b.zp) * b.scale, y), "reference output is not on its int8 grid"
-            expected.append(_physical_bytes(y_q, b.order))
+            expected[slot] = _physical_bytes(y_q, b.order)
         out_paths = [tmp_path / f"out{o}.bin" for o in range(len(expected))]
         run(in_paths, [(p, len(e)) for p, e in zip(out_paths, expected)])
         for o, (path, exp) in enumerate(zip(out_paths, expected)):
@@ -719,14 +750,18 @@ def test_bit_exact_on_host(name, tmp_path, ns_cmsis_nn_lib):
     ops = build_manifest(delegated, delegated.executorch_program.buffer, "ns")["operators"]
     assert set(ops["cortex_m"]) <= {"cortex_m::quantize_per_tensor.out", "cortex_m::dequantize_per_tensor.out"}
     assert not ops["cortex_m_ns"] and not ops["portable"], ops
-    q_nodes, dq_nodes = _boundaries(delegated)
+    program_q, dq_nodes = _boundaries(delegated)
+    # In the delegate's order, as the module's buffers are; the program's own order is kept to pair its inputs and
+    # outputs with the reference's.
+    q_nodes, delegate_dq = _delegate_order(program_q, dq_nodes)
     # The blob's tensor contract is what the firmware checks the module against (the host runner below does not
     # read it): one int8 entry per tensor crossing the delegate boundary, in argument order, of that tensor's size.
     assert blob.inputs == tuple(TensorContract(SCALAR_TYPES["int8"], q.meta["val"].numel()) for q in q_nodes)
     assert blob.outputs == tuple(
-        TensorContract(SCALAR_TYPES["int8"], dq.args[0].meta["val"].numel()) for dq in dq_nodes)
+        TensorContract(SCALAR_TYPES["int8"], dq.args[0].meta["val"].numel()) for dq in delegate_dq)
+    # In the program's order, to pair with the reference's inputs and outputs.
     in_bounds = [_Boundary(*map(float, q.args[1:2]), *map(int, q.args[2:5]), dim_order(q.meta["val"]))
-                 for q in q_nodes]
+                 for q in program_q]
     out_bounds = [_Boundary(*map(float, dq.args[1:2]), *map(int, dq.args[2:5]), dim_order(dq.args[0].meta["val"]))
                   for dq in dq_nodes]
     exe = _build_host_runner(cc, ns_root, ns_lib, tmp_path / "modules" / blob.module, blob.module, tmp_path)
@@ -734,7 +769,9 @@ def test_bit_exact_on_host(name, tmp_path, ns_cmsis_nn_lib):
     def run(in_paths, out_specs):
         subprocess.run([str(exe), blob.module, *_runner_args(in_paths, out_specs)], check=True)
 
-    _run_trials(name, inputs, reference, in_bounds, out_bounds, run, tmp_path)
+    # The module's buffers, and the runner's files, are in the delegate's order.
+    _run_trials(name, inputs, reference, in_bounds, out_bounds, run, tmp_path,
+                in_slots=[q_nodes.index(q) for q in program_q], out_slots=[delegate_dq.index(dq) for dq in dq_nodes])
 
 
 # -- compile_model: the whole model in heliaAOT, no ExecuTorch runtime ------------------------------------------

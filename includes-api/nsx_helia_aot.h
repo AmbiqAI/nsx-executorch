@@ -58,10 +58,12 @@ const nsx_helia_aot_model_t *nsx_helia_aot_find(const char *name);
  * reports this when a PTE names a module it cannot find. */
 unsigned nsx_helia_aot_dropped(void);
 
-/* How many nsx_helia_aot_find() calls found no module while the table had
- * turned registrations away. run_once() compares it before and after loading
- * a method to report a full registry only when that method's module
- * lookup failed, not when some other module was dropped. */
+/* How many nsx_helia_aot_find() calls found no module because the full table
+ * had turned that module away. A name that was never registered is not
+ * counted, unless more modules were turned away than the table's capacity,
+ * when the registry can no longer tell. run_once() compares it before and
+ * after loading a method to report a full registry only when that method
+ * named a module the table turned away. */
 unsigned nsx_helia_aot_missed_while_full(void);
 
 /* The table's capacity, NSX_HELIA_AOT_MAX_MODELS as the registry was built. */

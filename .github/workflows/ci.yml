@@ -133,8 +133,17 @@ jobs:
               -DNSX_EXECUTORCH_TEST_PROVIDER=arm \
               -DNSX_EXECUTORCH_TEST_MODE=nsx \
               -DNSX_EXECUTORCH_TEST_ARM_ROOT="$GITHUB_WORKSPACE/build/providers/arm-cmsis-nn" \
-              -DNSX_EXECUTORCH_ENABLE_HELIA_AOT=ON; then
+              -DNSX_EXECUTORCH_ENABLE_HELIA_AOT=ON > build/real-arm-haot.log 2>&1; then
+            cat build/real-arm-haot.log
             echo "::error::NSX_EXECUTORCH_ENABLE_HELIA_AOT was accepted with the arm provider"
+            exit 1
+          fi
+          # Any configure error fails the command: it must be the provider check's. CMake wraps the message, so
+          # it is matched with the lines joined.
+          if ! tr '\n' ' ' < build/real-arm-haot.log | tr -s ' ' | \
+              grep -q "NSX_EXECUTORCH_ENABLE_HELIA_AOT requires NSX_EXECUTORCH_CMSIS_NN_PROVIDER=ns"; then
+            cat build/real-arm-haot.log
+            echo "::error::the arm-provider configure failed, but not with the heliaAOT provider check"
             exit 1
           fi
 

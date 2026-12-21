@@ -50,6 +50,14 @@ def test_the_package_requires_the_executorch_release_ci_installs():
     assert installed == [required.group(1)]
 
 
+def test_the_package_requires_the_tosa_tools_release_ci_installs():
+    # ExecuTorch's Cortex-M passes need tosa_serializer, which ExecuTorch itself requires only in other extras.
+    required = re.search(r'^\s*"tosa-tools==([^"]+)",', (ROOT / "aot" / "pyproject.toml").read_text(), re.M)
+    installed = re.findall(r"tosa-tools==(\S+)", (ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    assert required, "aot/pyproject.toml does not require tosa-tools"
+    assert installed and set(installed) == {required.group(1)}
+
+
 def test_the_readme_installs_the_cmsis_nn_bindings_ci_installs():
     # ExecuTorch's Cortex-M backend imports the cmsis_nn Python bindings, which no package on PyPI provides: the
     # README's install steps give the revision CI builds them from.

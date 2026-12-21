@@ -21,6 +21,10 @@ license = { text = "Apache-2.0" }
 dependencies = [
     "torch==2.12.*",
     "executorch==1.3.1",
+    # ExecuTorch's Cortex-M passes import its Arm passes, which import tosa_serializer, but ExecuTorch 1.3.1 lists
+    # tosa-tools only under its vgf and ethos-u extras: without it, nsx_cortex_m.export cannot be imported. The
+    # version is the one those extras pin, which CI installs.
+    "tosa-tools==2026.2.1",
     "torchao==0.17.*",
     "numpy",
 ]
