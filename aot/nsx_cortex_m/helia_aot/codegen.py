@@ -21,6 +21,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -287,6 +289,11 @@ def generate_module(
     The module's lock is held from checking the settings an earlier build wrote until this build has written its
     own, so two exports into one output_dir cannot both pass the check and then write over each other. With
     locked, the caller holds it already (``module_lock``), around more of the build than this function.
+
+    heliaAOT writes the module into a staging directory beside it, and the finished module replaces the last one
+    only once all of it is written: heliaAOT exports a directory by removing the old one and copying the new one
+    in, so a failure there, or in the files written after it, would otherwise leave half a module, or another
+    build's module beside the last build's golden data. A module that fails to build leaves the last one as it was.
     """
     from helia_aot import ConvertArgs
     from helia_aot.defines import ModuleType
@@ -308,18 +315,45 @@ def generate_module(
         cfg.model.name = name
         cfg.model.path = source.path
         cfg.model.subgraph = source.subgraph
-        cfg.module.path = out_dir
+        staging = Path(tempfile.mkdtemp(prefix=f".{name}.module.", dir=out_dir))
+        cfg.module.path = staging
         cfg.module.name = name
         cfg.module.prefix = name
         cfg.module.type = ModuleType.NSX
         cfg.platform.name = options.platform
         cfg.force = True
-        convert_air(air_model, cfg)
         module_dir = out_dir / name
-        if executorch_registration:
-            _write_registration(module_dir, name, len(air_model.input_ids), len(air_model.output_ids))
-            (module_dir / _SETTINGS_FILE).write_text(json.dumps(_settings(options), sort_keys=True) + "\n")
+        aside = staging / "previous"
+        try:
+            convert_air(air_model, cfg)
+            staged = staging / name
+            if executorch_registration:
+                _write_registration(staged, name, len(air_model.input_ids), len(air_model.output_ids))
+                (staged / _SETTINGS_FILE).write_text(json.dumps(_settings(options), sort_keys=True) + "\n")
+            _swap_in(staged, module_dir, aside)
+        finally:
+            # Kept only if the last module is set aside with nothing in its place: then it is all that is left.
+            if not (aside.exists() and not module_dir.exists()):
+                shutil.rmtree(staging, ignore_errors=True)
         return module_dir
+
+
+def _swap_in(staged: Path, module_dir: Path, aside: Path) -> None:
+    """Move the finished module `staged` to `module_dir`, setting the last one aside at `aside` first and putting
+    it back if the move fails. If even that fails, the error names where the last module is."""
+    if not module_dir.exists():
+        os.replace(staged, module_dir)
+        return
+    os.replace(module_dir, aside)
+    try:
+        os.replace(staged, module_dir)
+    except BaseException as error:
+        try:
+            os.replace(aside, module_dir)
+        except OSError:
+            error.add_note(f"the last module {module_dir} could not be put back; it is at {aside}")
+            raise error from None
+        raise
 
 
 @contextmanager

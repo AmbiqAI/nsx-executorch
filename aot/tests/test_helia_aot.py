@@ -1065,6 +1065,74 @@ def test_a_manifest_that_fails_after_the_module_is_written_leaves_the_module_and
     assert not list(tmp_path.glob(".m_golden.*")), "no staging directory is left"
 
 
+@pytest.mark.parametrize("failure", ["heliaaot_copy", "after_heliaaot"])
+def test_a_build_that_fails_while_or_after_heliaaot_writes_the_module_keeps_the_last_good_one_whole(
+    tmp_path, monkeypatch, failure
+):
+    # heliaAOT 1.14 exports a module directory by removing the old one and copying the new one in, so a failure
+    # in that copy, or in anything after heliaAOT returns, must not reach the module directory: otherwise the
+    # golden data put back would sit beside another (or half a) module.
+    import numpy as np
+    from helia_aot import converter as helia_converter
+
+    from nsx_cortex_m.helia_aot import codegen
+
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    first = compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=inputs)
+    files = {p.relative_to(first.module_dir): p.read_bytes() for p in first.module_dir.rglob("*") if p.is_file()}
+    with np.load(first.golden_data) as golden:
+        golden_before = {key: golden[key].copy() for key in golden.files}
+
+    if failure == "heliaaot_copy":
+        real_copy = helia_converter._copy_module_directory
+
+        def half_copied(source, destination):
+            real_copy(source, destination)
+            next(p for p in Path(destination).rglob("*.c")).unlink()
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(helia_converter, "_copy_module_directory", half_copied)
+    else:
+        real_convert = codegen.convert_air
+
+        def converted_then_failed(air_model, cfg):
+            real_convert(air_model, cfg)
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(codegen, "convert_air", converted_then_failed)
+    with pytest.raises(Exception, match="No space left|space"):
+        compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=tuple(-x for x in inputs))
+    after = {p.relative_to(first.module_dir): p.read_bytes() for p in first.module_dir.rglob("*") if p.is_file()}
+    assert after == files, "the last good module, its manifest included, is unchanged"
+    with np.load(first.golden_data) as golden:
+        assert sorted(golden.files) == sorted(golden_before)
+        assert all(np.array_equal(golden[key], golden_before[key]) for key in golden.files)
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".m") and p.name != ".m.lock") == [], (
+        "no staging directory is left"
+    )
+
+
+def test_a_module_that_cannot_be_moved_in_puts_the_last_one_back(tmp_path, monkeypatch):
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    first = compile_model(quantized, None, _host_options(tmp_path), name="m")
+    files = {p.relative_to(first.module_dir): p.read_bytes() for p in first.module_dir.rglob("*") if p.is_file()}
+    real_replace = os.replace
+
+    def refused(src, dst, *args, **kwargs):
+        if Path(dst) == first.module_dir and Path(src).name == "m" and Path(src).parent.name.startswith(".m.module."):
+            raise OSError(13, "Permission denied")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", refused)
+    with pytest.raises(OSError, match="Permission denied"):
+        compile_model(quantized, None, _host_options(tmp_path), name="m")
+    after = {p.relative_to(first.module_dir): p.read_bytes() for p in first.module_dir.rglob("*") if p.is_file()}
+    assert after == files
+    assert not list(tmp_path.glob(".m.module.*")), "no staging directory is left"
+
+
 def test_a_manifest_write_that_fails_leaves_the_last_manifest_whole(tmp_path, monkeypatch):
     model, inputs = CASES["conv3x3_relu"]
     compiled = compile_model(_quantized(model, inputs), None, _host_options(tmp_path), name="m")
