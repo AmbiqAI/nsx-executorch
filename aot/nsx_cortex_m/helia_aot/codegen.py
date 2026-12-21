@@ -316,17 +316,18 @@ def generate_module(
         cfg.model.path = source.path
         cfg.model.subgraph = source.subgraph
         staging = Path(tempfile.mkdtemp(prefix=f".{name}.module.", dir=out_dir))
-        cfg.module.path = staging
+        # The new module and the last one have a directory each, so no module name can make them one path.
+        cfg.module.path = staging / "new"
         cfg.module.name = name
         cfg.module.prefix = name
         cfg.module.type = ModuleType.NSX
         cfg.platform.name = options.platform
         cfg.force = True
         module_dir = out_dir / name
-        aside = staging / "previous"
+        aside = staging / "last"
         try:
             convert_air(air_model, cfg)
-            staged = staging / name
+            staged = staging / "new" / name
             if executorch_registration:
                 _write_registration(staged, name, len(air_model.input_ids), len(air_model.output_ids))
                 (staged / _SETTINGS_FILE).write_text(json.dumps(_settings(options), sort_keys=True) + "\n")

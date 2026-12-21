@@ -1113,6 +1113,18 @@ def test_a_build_that_fails_while_or_after_heliaaot_writes_the_module_keeps_the_
     )
 
 
+@pytest.mark.parametrize("name", ["previous", "m"])
+def test_a_module_builds_again_whatever_its_name(tmp_path, name):
+    # The staging directory holds the new module under its own name and the last one under another: no module
+    # name may be the second.
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    first = compile_model(quantized, None, _host_options(tmp_path), name=name)
+    again = compile_model(quantized, None, _host_options(tmp_path), name=name)
+    assert again.module_dir == first.module_dir and (again.module_dir / "CMakeLists.txt").is_file()
+    assert not list(tmp_path.glob(f".{name}.module.*")), "no staging directory is left"
+
+
 def test_a_module_that_cannot_be_moved_in_puts_the_last_one_back(tmp_path, monkeypatch):
     model, inputs = CASES["conv3x3_relu"]
     quantized = _quantized(model, inputs)
@@ -1121,7 +1133,7 @@ def test_a_module_that_cannot_be_moved_in_puts_the_last_one_back(tmp_path, monke
     real_replace = os.replace
 
     def refused(src, dst, *args, **kwargs):
-        if Path(dst) == first.module_dir and Path(src).name == "m" and Path(src).parent.name.startswith(".m.module."):
+        if Path(dst) == first.module_dir and Path(src).parent.name == "new":
             raise OSError(13, "Permission denied")
         return real_replace(src, dst, *args, **kwargs)
 
