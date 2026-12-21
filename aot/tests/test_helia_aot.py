@@ -1033,7 +1033,58 @@ def test_a_backup_that_fails_leaves_the_last_good_golden_data_alone(tmp_path, mo
     assert not list(tmp_path.glob(".m_golden.*")), "no staging directory is left"
 
 
-def test_the_golden_data_file_follows_the_umask(tmp_path):
+def test_a_manifest_that_fails_after_the_module_is_written_leaves_the_module_and_its_golden_data_together(
+    tmp_path, monkeypatch
+):
+    # Once heliaAOT has written the module, its test case is this build's: putting the last good golden data back
+    # then would pair the new module with the old data, and the last build's manifest would describe the old one.
+    import numpy as np
+
+    from nsx_cortex_m.helia_aot import standalone
+
+    model, inputs = CASES["conv3x3_relu"]
+    quantized = _quantized(model, inputs)
+    other = tuple(-x for x in inputs)
+    first = compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=inputs)
+    manifest = first.module_dir / "m_io.json"
+    assert manifest.is_file()
+    expected = compile_model(quantized, None, _host_options(tmp_path / "expected"), name="m", test_inputs=other)
+
+    def full_disk(self, path=None):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(standalone.CompiledModel, "write_manifest", full_disk)
+    with pytest.raises(OSError, match="No space left"):
+        compile_model(quantized, None, _host_options(tmp_path), name="m", test_inputs=other)
+    test_case = Path("src") / "m_test_case.c"
+    assert (first.module_dir / test_case).read_text() == (expected.module_dir / test_case).read_text()
+    with np.load(first.golden_data) as golden, np.load(expected.golden_data) as want:
+        assert sorted(golden.files) == sorted(want.files)
+        assert all(np.array_equal(golden[key], want[key]) for key in want.files), "the golden data is the module's"
+    assert not manifest.exists(), "no manifest describes another build's module"
+    assert not list(tmp_path.glob(".m_golden.*")), "no staging directory is left"
+
+
+def test_a_manifest_write_that_fails_leaves_the_last_manifest_whole(tmp_path, monkeypatch):
+    model, inputs = CASES["conv3x3_relu"]
+    compiled = compile_model(_quantized(model, inputs), None, _host_options(tmp_path), name="m")
+    manifest = compiled.module_dir / "m_io.json"
+    before = manifest.read_bytes()
+    real_replace = os.replace
+
+    def full_disk(src, dst, *args, **kwargs):
+        if Path(dst) == manifest:
+            raise OSError(28, "No space left on device")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", full_disk)
+    with pytest.raises(OSError, match="No space left"):
+        compiled.write_manifest()
+    assert manifest.read_bytes() == before
+    assert [p.name for p in compiled.module_dir.iterdir() if p.name.startswith(".m_io")] == [], "no temporary file"
+
+
+def test_the_golden_data_and_manifest_files_follow_the_umask(tmp_path):
     model, inputs = CASES["conv3x3_relu"]
     old = os.umask(0o022)
     try:
@@ -1042,6 +1093,7 @@ def test_the_golden_data_file_follows_the_umask(tmp_path):
     finally:
         os.umask(old)
     assert compiled.golden_data.stat().st_mode & 0o777 == 0o644
+    assert (compiled.module_dir / "m_io.json").stat().st_mode & 0o777 == 0o644, "and so does the manifest"
 
 
 # The last two are the operators whose reference kernels round a step differently from the device's.

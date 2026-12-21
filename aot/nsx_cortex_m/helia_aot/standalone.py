@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 import tempfile
+import uuid
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -141,9 +142,19 @@ class CompiledModel:
         }
 
     def write_manifest(self, path: Optional[Path] = None) -> Path:
-        """Write the I/O manifest (default <module_dir>/<name>_io.json) and return its path."""
+        """Write the I/O manifest (default <module_dir>/<name>_io.json) and return its path.
+
+        The manifest is written beside `path` and moved over it, so a write that fails leaves the last one whole."""
         path = Path(path) if path is not None else self.module_dir / f"{self.name}_io.json"
-        path.write_text(json.dumps(self.manifest(), indent=2) + "\n")
+        # A plain open() rather than mkstemp(), so the file follows the umask like the module's other files.
+        tmp = path.with_name(f".{path.stem}.{uuid.uuid4().hex}.tmp")
+        try:
+            with open(tmp, "x") as f:
+                f.write(json.dumps(self.manifest(), indent=2) + "\n")
+            os.replace(tmp, path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         return path
 
 
@@ -321,6 +332,7 @@ def _compile_quantized(
     with module_lock(out_dir, name):
         golden_data = staging = kept = None
         published = False  # whether <name>_golden.npz now holds this build's data
+        generated = False  # whether the module is now this build's, whose test case its golden data matches
         if test_inputs is not None:
             arrays = golden_arrays(quantized, program.inputs, program.outputs, test_inputs)
             golden_data = out_dir / f"{name}_golden.npz"
@@ -346,11 +358,16 @@ def _compile_quantized(
                 published = True
             module_dir = generate_module(program.air, options, name, source, executorch_registration=False,
                                          locked=True)
+            generated = True
             compiled = CompiledModel(name=name, module_dir=module_dir, inputs=program.inputs, outputs=program.outputs,
                                      air=program.air, golden_data=golden_data)
             compiled.write_manifest()
         except BaseException:
-            if published:  # undo only this build's file; before that, the last good one was never touched
+            if generated:
+                # The module and its golden data are both this build's and stay together. Only the manifest is
+                # missing, and the last build's would describe another module.
+                (out_dir / name / f"{name}_io.json").unlink(missing_ok=True)
+            elif published:  # undo only this build's file; before that, the last good one was never touched
                 if kept is not None:
                     os.replace(kept, golden_data)
                 else:
