@@ -21,9 +21,9 @@ enum class Stage : std::uint8_t {
   kExecute,
   kOutput,
   kProfilingUnavailable,
-  // The PTE could not load because it names a heliaAOT module the registry
-  // does not hold, and the registry had turned away modules that did not fit
-  // (NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS): build with a larger registry.
+  // The PTE could not load because it names a heliaAOT module the full
+  // registry turned away (NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS): build with a
+  // larger registry. A module that was never linked stays kLoadMethod.
   // executorch_error is the load error. Other load failures stay kLoadMethod.
   kHeliaAotRegistryFull,
 };

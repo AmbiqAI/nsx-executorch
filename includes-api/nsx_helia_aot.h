@@ -47,15 +47,18 @@ typedef struct nsx_helia_aot_model {
 } nsx_helia_aot_model_t;
 
 /* 0 on success, -1 when the table is full, -2 for a NULL or unnamed model.
- * Registering the same name again replaces the earlier entry. */
+ * Registering a name the table holds again replaces its entry; registering a
+ * name the full table turned away returns -1 again. */
 int nsx_helia_aot_register(const nsx_helia_aot_model_t *model);
 
 /* The registered model called `name`, or NULL. */
 const nsx_helia_aot_model_t *nsx_helia_aot_find(const char *name);
 
-/* How many registrations the full table turned away. Modules register from
+/* How many modules the full table turned away. The table remembers as many
+ * of them as its capacity, so a module registered again counts once; past
+ * that, each further registration counts. Modules register from
  * constructors, before anything can report a failure, so HeliaAotBackend
- * reports this when a PTE names a module it cannot find. */
+ * reports this when a PTE names a module the table turned away. */
 unsigned nsx_helia_aot_dropped(void);
 
 /* How many nsx_helia_aot_find() calls found no module because the full table

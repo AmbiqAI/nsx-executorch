@@ -107,13 +107,16 @@ class HeliaAotBackend final : public BackendInterface {
     // Fits: at most (size - offset) / 8 tensors, so the sum does not wrap.
     const std::uint32_t num_tensors = num_inputs + num_outputs;
 
+    const unsigned misses = nsx_helia_aot_missed_while_full();
     const nsx_helia_aot_model_t* model = nsx_helia_aot_find(name);
     if (model == nullptr) {
-      if (nsx_helia_aot_dropped() > 0) {
+      // The registry counts the miss only when the full table turned this module away.
+      if (nsx_helia_aot_missed_while_full() != misses) {
         ET_LOG(Error,
-               "HeliaAotBackend: %u heliaAOT module(s) did not fit the registry of %u; build with "
-               "NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS set to the number of modules linked",
-               nsx_helia_aot_dropped(), nsx_helia_aot_capacity());
+               "HeliaAotBackend: module %s did not fit the registry of %u (%u module(s) turned away); build "
+               "with NSX_EXECUTORCH_HELIA_AOT_MAX_MODELS set to the number of modules linked",
+               name, nsx_helia_aot_capacity(), nsx_helia_aot_dropped());
+        return Error::NotFound;
       }
       ET_LOG(Error,
              "HeliaAotBackend: module %s is not linked; add the heliaAOT module helia-torch "
