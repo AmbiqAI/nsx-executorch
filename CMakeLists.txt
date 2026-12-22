@@ -21,9 +21,8 @@ if(NOT EXISTS "${NSX_EXECUTORCH_SOURCE_ROOT}/version.txt")
     "external/executorch submodule or set NSX_EXECUTORCH_SOURCE_ROOT.")
 endif()
 
-set(NSX_EXECUTORCH_CMSIS_NN_PROVIDER "arm" CACHE STRING
-    "CMSIS-NN provider consumed by stock ExecuTorch: arm or ns")
-set_property(CACHE NSX_EXECUTORCH_CMSIS_NN_PROVIDER PROPERTY STRINGS arm ns)
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/nsx_executorch_sidecar.cmake")
+nsx_executorch_default_provider()
 set(NSX_EXECUTORCH_ARM_CMSIS_NN_ROOT "" CACHE PATH
     "Path to a resolved arm-cmsis-nn NSX module checkout (provider=arm)")
 set(NSX_EXECUTORCH_NS_CMSIS_NN_ROOT "" CACHE PATH
