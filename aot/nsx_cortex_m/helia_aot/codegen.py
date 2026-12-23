@@ -15,11 +15,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import json
 import os
 import re
+import shutil
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -263,21 +266,70 @@ def module_name_for(source, prefix: str) -> str:
     return f"{prefix}_{source.sha256[:10]}_{source.subgraph}"
 
 
-def generate_module(air_model, options: HeliaAotOptions, name: str, source: ProgramSource) -> Path:
-    """Run heliaAOT on `air_model` and write an NSX module `<output_dir>/<name>` wired for the delegate.
+def apply_semantic_rules(cfg, air_model) -> None:
+    """Prepend SEMANTIC_OPERATOR_RULES for the operators `air_model` uses to heliaAOT ConvertArgs `cfg`."""
+    from helia_aot.cli.defines import OperatorRuleset
+
+    present = {str(getattr(op.op_type, "name", op.op_type)) for op in air_model.operators}
+    rules = [r for r in SEMANTIC_OPERATOR_RULES if r["type"] in present]
+    cfg.operators = [OperatorRuleset(**rule) for rule in rules] + list(cfg.operators or [])
+
+
+def convert_air(air_model, cfg):
+    """Run heliaAOT on `air_model` with ConvertArgs `cfg` (module, platform, memory, ...) and return its
+    ConversionResult. The semantic operator rules (bit-exactness with ExecuTorch's kernels) are applied first,
+    to a copy of `cfg`: the caller's configuration is unchanged, so it can be used again.
+
+    `cfg.model.path` must name the file the model was made from, such as the saved quantized program
+    (torch.export.save), and `cfg.model.subgraph` which part of it the model is: heliaAOT's plan identifies the
+    model by them, and heliaAOT refuses the conversion when the file is not there.
+    """
+    from helia_aot import AotConverter
+
+    cfg = cfg.model_copy(deep=True)
+    apply_semantic_rules(cfg, air_model)
+    return AotConverter(config=cfg).convert(air_model)
+
+
+def generate_module(
+    air_model,
+    options: HeliaAotOptions,
+    name: str,
+    source: ProgramSource,
+    *,
+    executorch_registration: bool = True,
+    locked: bool = False,
+) -> Path:
+    """Run heliaAOT on `air_model` and write the NSX module `<output_dir>/<name>`.
 
     `source` is the saved program file the model was made from and which partition of it the model is: heliaAOT's
     plan identifies the model by them (``model.path`` and ``model.subgraph``).
 
+    With executorch_registration (the delegate), the module also registers itself with nsx-executorch's
+    HeliaAotBackend; without it (compile_model), it is a plain heliaAOT module.
+
     The module's lock is held from checking the settings an earlier build wrote until this build has written its
-    own, so two exports into one output_dir cannot both pass the check and then write over each other."""
-    from helia_aot import AotConverter, ConvertArgs
-    from helia_aot.cli.defines import OperatorRuleset
+    own, so two exports into one output_dir cannot both pass the check and then write over each other. With
+    locked, the caller holds it already (``module_lock``), around more of the build than this function.
+
+    heliaAOT writes the module into a staging directory beside it, and the finished module replaces the last one
+    only once all of it is written: heliaAOT exports a directory by removing the old one and copying the new one
+    in, so a failure there, or in the files written after it, would otherwise leave half a module, or another
+    build's module beside the last build's golden data. A module that fails to build leaves the last one as it was.
+    """
+    from helia_aot import ConvertArgs
     from helia_aot.defines import ModuleType
 
     out_dir = Path(options.output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    with _module_lock(out_dir, name):
+    with contextlib.nullcontext() if locked else module_lock(out_dir, name):
+        if not executorch_registration and (out_dir / name / _SETTINGS_FILE).is_file():
+            # Only the delegate writes the settings file. A plain module would replace that module's code and
+            # leave out the registration a PTE needs to run it, whatever the settings.
+            raise ModuleSettingsError(
+                f"{out_dir / name} is a delegate module, which an earlier PTE uses; build the module under "
+                "another name (--name) or into another directory, or delete the delegate module"
+            )
         _check_settings(out_dir / name, name, options)
         air_model.name = name
         args = dict(options.extra)
@@ -285,24 +337,50 @@ def generate_module(air_model, options: HeliaAotOptions, name: str, source: Prog
         cfg.model.name = name
         cfg.model.path = source.path
         cfg.model.subgraph = source.subgraph
-        cfg.module.path = out_dir
+        staging = Path(tempfile.mkdtemp(prefix=f".{name}.module.", dir=out_dir))
+        # The new module and the last one have a directory each, so no module name can make them one path.
+        cfg.module.path = staging / "new"
         cfg.module.name = name
         cfg.module.prefix = name
         cfg.module.type = ModuleType.NSX
         cfg.platform.name = options.platform
-        present = {str(getattr(op.op_type, "name", op.op_type)) for op in air_model.operators}
-        rules = [r for r in SEMANTIC_OPERATOR_RULES if r["type"] in present]
-        cfg.operators = [OperatorRuleset(**rule) for rule in rules] + list(cfg.operators or [])
         cfg.force = True
-        AotConverter(config=cfg).convert(air_model)
         module_dir = out_dir / name
-        _write_registration(module_dir, name, len(air_model.input_ids), len(air_model.output_ids))
-        (module_dir / _SETTINGS_FILE).write_text(json.dumps(_settings(options), sort_keys=True) + "\n")
+        aside = staging / "last"
+        try:
+            convert_air(air_model, cfg)
+            staged = staging / "new" / name
+            if executorch_registration:
+                _write_registration(staged, name, len(air_model.input_ids), len(air_model.output_ids))
+                (staged / _SETTINGS_FILE).write_text(json.dumps(_settings(options), sort_keys=True) + "\n")
+            _swap_in(staged, module_dir, aside)
+        finally:
+            # Kept only if the last module is set aside with nothing in its place: then it is all that is left.
+            if not (aside.exists() and not module_dir.exists()):
+                shutil.rmtree(staging, ignore_errors=True)
         return module_dir
 
 
+def _swap_in(staged: Path, module_dir: Path, aside: Path) -> None:
+    """Move the finished module `staged` to `module_dir`, setting the last one aside at `aside` first and putting
+    it back if the move fails. If even that fails, the error names where the last module is."""
+    if not module_dir.exists():
+        os.replace(staged, module_dir)
+        return
+    os.replace(module_dir, aside)
+    try:
+        os.replace(staged, module_dir)
+    except BaseException as error:
+        try:
+            os.replace(aside, module_dir)
+        except OSError:
+            error.add_note(f"the last module {module_dir} could not be put back; it is at {aside}")
+            raise error from None
+        raise
+
+
 @contextmanager
-def _module_lock(out_dir: Path, name: str):
+def module_lock(out_dir: Path, name: str):
     """Hold an exclusive lock on the module `name` in `out_dir`, for this process and others, until the block ends.
 
     The lock is the file ``.<name>.lock`` next to the module, which stays: removing it would let a waiting export
