@@ -174,16 +174,45 @@ a test case that checks its outputs on the target (see
 [compile_model](#whole-model-in-heliaaot-without-executorch-compile_model)). `build()` in
 `nsx_cortex_m.helia_aot` is the Python equivalent.
 
+`--no-quantize` lowers a float model as it is, without quantization or heliaAOT: a PTE in the model's own dtype in
+which every operator runs on ExecuTorch's portable kernels (`export(..., quantize_model=False)` in Python). The
+dtype is whatever the `.pt2` was exported with, so a model cast with `model.to(torch.float16)` or
+`torch.bfloat16` before `torch.export` gives a float16 or bfloat16 PTE, with float16 or bfloat16 inputs and
+outputs. That halves the weights and activations; the portable kernels do each half-precision operation in
+float32, so expect no speed-up (not measured on a board). heliaCORE has float32 and float16 kernels, and
+heliaAOT compiles float LiteRT models to them, but heliaAOT's PyTorch front end imports only quantized int8
+programs, so a PTE built this way does not use them. `--calibrate`, `--int8-io`, `--helia-aot module` /
+`delegate` and heliaAOT's `--test-case`, `--name`, `--platform`, `--helia-aot-dir` and `--debug-program` need an
+int8 model and are refused; an already-quantized `.pt2` lowers as usual. Build firmware that runs such a model
+with `NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF`: the default builds the portable kernels for quantized graphs,
+whose values are always finite. The CLI prints a note saying so, the Python API warns (`RelaxedMathWarning`),
+and the sidecar records `requires_strict_float: true`. A model that draws random numbers in `forward` (`torch.rand`, `torch.randn`,
+dropout in training mode) calls `aten::rand.out`, `aten::randn.out` or `aten::native_dropout.out`, whose portable
+kernels need `std::random_device`: firmware for it must be built with `arm-none-eabi-gcc`, because ATfE's
+bare-metal libc++ has none and an ATfE build refuses them (see Toolchains). The export keeps them, warns
+(`GccOnlyKernelWarning`), and the lowering report says so.
+
 A PTE build writes `model.pte` plus a `model.pte.json` sidecar (schema
 `nsx-executorch.pte-manifest/1`), SHA-256-bound to that exact PTE. The
 sidecar records everything a target build needs to register the right
 kernels and size its memory: kernel provider, `requires_ns_ops`, the
-portable select-ops list, the planned arena size, and per-tensor I/O sizes.
+portable select-ops list, `requires_strict_float` (a float program, whose
+portable kernels need `NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF`), the
+planned arena size, and per-tensor I/O sizes.
 Consumers verify the hash and self-configure — helia-profiler reads it
 automatically, so a profiling config reduces to the model path, this
 checkout's path, and a board. The compile step also prints a lowering
 report that flags any `[PORTABLE]` fallback loudly: a portable op runs on
 the standard float kernels and typically dominates per-op cost on target.
+Export refuses (`MissingKernelError`) a program that calls an operator no
+kernel implements: not a `cortex_m`/`cortex_m_ns` kernel, a portable kernel
+or a prim op. That PTE would otherwise fail at firmware configure or at
+Method load. The portable kernels are those of the firmware's pinned
+ExecuTorch (`external/executorch`) when that source tree is checked out, and
+otherwise those of the installed ExecuTorch package; with neither, export
+warns (`KernelCatalogWarning`) that it could not check. An int8 `hardsigmoid` the Cortex-M passes cannot fold into a
+preceding convolution, linear or max pool is such an operator, as is a
+standalone `hardswish` with the arm provider.
 
 Memory *placement* is intentionally not in the sidecar: sizes are export
 facts, but which RAM region each caller-owned arena lives in is a
@@ -195,9 +224,9 @@ Splitting activations across multiple planned arenas at export time
 
 `kernel_provider="arm"` reproduces the stock flow exactly (zero
 `cortex_m_ns::` ops). With `"ns"`, ops that fail a lowering qualifier stay
-portable ATen ops (correct but slow) and are reported in
-`portable_fallback_ops` so the matching
-`NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST` value can be applied.
+portable ATen ops (correct but slow). `portable_fallback_ops` lists every
+portable operator the program calls, and `portable_select_ops_list` is the
+matching `NSX_EXECUTORCH_PORTABLE_SELECT_OPS_LIST` value (the sidecar's).
 
 Tier 1 restrictions (documented qualifiers; anything else falls back):
 

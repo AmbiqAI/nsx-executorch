@@ -61,8 +61,21 @@ def _tensor_facts(value: Any) -> dict[str, Any]:
     }
 
 
+# Operators the runtime registers itself (kernels/prim_ops/register_prim_ops.cpp), beside executorch_prim::*.
+PRIM_OPS = frozenset({"aten::sym_size.int", "aten::sym_numel", "aten::_local_scalar_dense"})
+
+# Portable kernels that construct a std::random_device, which ATfE's bare-metal libc++ does not provide: an ATfE
+# firmware build refuses them in its portable select list (the Clang block at the end of CMakeLists.txt), so a
+# program that calls them needs firmware built with arm-none-eabi-gcc.
+GCC_ONLY_PORTABLE_OPS = frozenset({"aten::rand.out", "aten::randn.out", "aten::native_dropout.out"})
+
+
 def classify_operator(name: str) -> str:
-    """Kernel class for one serialized operator name."""
+    """Kernel class for one serialized operator name: "stock" and "ns" are the CMSIS-NN kernels, "prim" the
+    operators the runtime registers itself, and "portable" the ones the firmware registers from the portable
+    kernels (the select list)."""
+    if name.startswith("executorch_prim::") or name in PRIM_OPS:
+        return "prim"
     if name.startswith("cortex_m_ns::"):
         return "ns"
     if name.startswith("cortex_m::"):
@@ -75,7 +88,9 @@ def build_manifest(result: Any, pte_bytes: bytes, kernel_provider: str) -> dict[
     program = result.executorch_program._emitter_output.program
     plan = program.execution_plan[0]
     operators = sorted({_operator_name(op) for op in plan.operators})
-    by_class: dict[str, list[str]] = {"stock": [], "ns": [], "portable": []}
+    # Prim ops are classified so they stay out of the portable list, and are not recorded: the firmware registers them
+    # whatever the program calls.
+    by_class: dict[str, list[str]] = {"stock": [], "ns": [], "portable": [], "prim": []}
     for name in operators:
         by_class[classify_operator(name)].append(name)
 
@@ -89,6 +104,9 @@ def build_manifest(result: Any, pte_bytes: bytes, kernel_provider: str) -> dict[
         "pte_byte_size": len(pte_bytes),
         "kernel_provider": kernel_provider,
         "requires_ns_ops": bool(by_class["ns"]),
+        # A float program computes in its own dtype on the portable kernels: build them with
+        # NSX_EXECUTORCH_PORTABLE_RELAXED_MATH=OFF, whose default relaxed math assumes finite values.
+        "requires_strict_float": not getattr(result, "quantized", True),
         "portable_select_ops_list": ",".join(by_class["portable"]),
         "planned_arena_size": planned,
         "inputs": [_tensor_facts(plan.values[index]) for index in plan.inputs],
@@ -172,6 +190,12 @@ def lowering_report(manifest: dict[str, Any]) -> str:
         lines.append(
             f"  [PORTABLE   ] {name}  <- runs on the standard float kernels; "
             "expect a large per-op penalty"
+        )
+    gcc_only = sorted(set(ops["portable"]) & GCC_ONLY_PORTABLE_OPS)
+    if gcc_only:
+        lines.append(
+            f"{', '.join(gcc_only)} need std::random_device: build the firmware with arm-none-eabi-gcc "
+            "(an ATfE build refuses them)"
         )
     if not ops["portable"]:
         lines.append("no portable fallbacks: every operator runs on int8 CMSIS-NN kernels")
