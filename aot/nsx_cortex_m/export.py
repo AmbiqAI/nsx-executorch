@@ -176,7 +176,10 @@ def quantize(
             "quantize — pass it directly to export()"
         )
 
-    prepared = prepare_pt2e(exported.module(), quantizer)
+    # check_guards=False: otherwise PyTorch puts a guard call_module in the graph, which the quantizer and the
+    # lowering passes refuse, unless a file on the call stack has `executorch` or `torchao` in its path. That held
+    # in every checkout and CI, but not for an installed package elsewhere.
+    prepared = prepare_pt2e(exported.module(check_guards=False), quantizer)
     if calibration_samples is not None:
         for sample in calibration_samples:
             prepared(*sample)
@@ -275,7 +278,7 @@ def export(
     fallbacks = sorted(
         {_EDGE_TO_PORTABLE[name] for name in edge_ops if name in _EDGE_TO_PORTABLE}
     )
-    edge_module = edge_manager.exported_program().module()
+    edge_module = edge_manager.exported_program().module(check_guards=False)  # as in quantize()
 
     executorch_program = edge_manager.to_executorch()
     return ExportResult(
