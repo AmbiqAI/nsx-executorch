@@ -562,6 +562,23 @@ def test_tracing_marks_do_not_change_the_saved_program(tmp_path):
     assert not any(c and any(k.startswith("_torchdynamo_disable") for k in c) for c in kept)
 
 
+def test_a_program_whose_input_is_named_for_a_builtin_saves_and_exports(tmp_path):
+    # nn.Sequential names its argument `input`. copy.deepcopy() of a program renames a node named for a Python
+    # builtin (`input`, `id`, `filter`) to `input_1` but not its input spec, and torch.export.save() then refuses
+    # the copy: the program could not be saved, and a model export with the delegate failed.
+    from nsx_cortex_m.helia_aot.codegen import save_program
+
+    model = torch.nn.Sequential(torch.nn.Conv2d(4, 8, 3, padding=1), torch.nn.ReLU())
+    inputs = (_cl(1, 4, 6, 6),)
+    program = _quantized(model, inputs)
+    assert "input" in [node.name for node in program.graph.nodes if node.op == "placeholder"]
+    saved = save_program(program, HeliaAotOptions(output_dir=tmp_path / "saved", platform="apollo4p_evb"))
+    loaded = torch.export.load(saved.path)
+    assert [n.name for n in loaded.graph.nodes] == [n.name for n in program.graph.nodes]
+    result = _delegated(program, inputs, tmp_path / "delegated")
+    assert [blob.module for blob in _blobs(result)], "the convolution is delegated"
+
+
 def test_the_debug_program_keeps_the_metadata_the_saved_program_leaves_out(tmp_path):
     saved, _ = _export_into(tmp_path, seed=0, debug_program=True)
     debug = saved.with_suffix(".debug.pt2")

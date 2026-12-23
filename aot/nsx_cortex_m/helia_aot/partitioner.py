@@ -18,7 +18,6 @@
 
 from __future__ import annotations
 
-import copy
 import logging
 
 import torch
@@ -35,7 +34,7 @@ from torch.fx.passes.operator_support import OperatorSupportBase
 
 from . import backend as _backend  # noqa: F401 - defines HeliaAotBackend, which lowering looks up by name
 from .blob import BACKEND_ID
-from .codegen import HeliaAotOptions, compile_specs_for
+from .codegen import HeliaAotOptions, compile_specs_for, copy_program
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +176,7 @@ def _refused_partitions(exported_program, partitions: list[set[str]], weights) -
     by name, without copying them: cutting partitions changes the graph and signature only.
     """
     tensors = (*exported_program.state_dict.values(), *exported_program.constants.values())
-    trial = copy.deepcopy(exported_program, {id(t): t for t in tensors})
+    trial = copy_program(exported_program, {id(t): t for t in tensors})
     trial.state_dict.update({k: v for k, v in weights.state_dict.items() if k in trial.state_dict})
     trial.constants.update({k: v for k, v in weights.constants.items() if k in trial.constants})
     graph_module = trial.graph_module

@@ -147,6 +147,21 @@ class ProgramSource:
         object.__setattr__(self, "sha256", hashlib.sha256(self.path.read_bytes()).hexdigest())
 
 
+def copy_program(program, memo=None):
+    """``copy.deepcopy(program, memo)``, with every node's name kept.
+
+    deepcopy renames a node named for a Python builtin (``input``, as ``nn.Sequential`` names its argument, ``id``,
+    ``filter``) to ``input_1``, but not the graph signature's spec, so ``torch.export.save()`` would refuse the copy,
+    and a node looked up by its name would not be found.
+    """
+    import copy
+
+    copied = copy.deepcopy(program, memo)
+    for original, node in zip(program.graph.nodes, copied.graph.nodes):
+        node.name = original.name
+    return copied
+
+
 def save_program(program, options: HeliaAotOptions) -> ProgramSource:
     """Save the quantized program the delegate converts to ``output_dir`` and return its file's source.
 
@@ -164,14 +179,13 @@ def save_program(program, options: HeliaAotOptions) -> ProgramSource:
     once more with its debug metadata, as ``<prefix>_<digest>.debug.pt2``; that copy is not what the digest names,
     and its bytes differ from one export to the next.
     """
-    import copy
     import tempfile
 
     import torch
 
     out_dir = Path(options.output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    reproducible = copy.deepcopy(program)  # the caller's program keeps its metadata
+    reproducible = copy_program(program)  # the caller's program keeps its metadata
     for node in reproducible.graph.nodes:
         for key in _DEBUG_METADATA:
             node.meta.pop(key, None)
