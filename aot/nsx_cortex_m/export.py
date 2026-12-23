@@ -368,7 +368,9 @@ def _lower_float(exported, kernel_provider) -> ExportResult:
     """
     edge_manager = to_edge(exported, compile_config=EdgeCompileConfig())
     edge_ops = _count_edge_ops(edge_manager.exported_program())
-    edge_module = edge_manager.exported_program().module()
+    # check_guards=False: otherwise PyTorch adds a guard call_module unless a file on the call stack has
+    # `executorch` or `torchao` in its path, so the result would depend on where the package is installed.
+    edge_module = edge_manager.exported_program().module(check_guards=False)
     executorch_program = edge_manager.to_executorch()
     _check_kernels(executorch_program)
     portable_ops = _portable_operators(executorch_program)

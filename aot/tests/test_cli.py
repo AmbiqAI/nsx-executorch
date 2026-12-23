@@ -178,6 +178,20 @@ def _float_pt2(tmp_path, dtype):
     return path, model, example
 
 
+def test_export_no_quantize_edge_module_has_no_guard_call(monkeypatch):
+    # ExportedProgram.module() adds a guard call_module unless a file on the call stack has `executorch` or
+    # `torchao` in its path, as every file of a checkout under such a folder does. Allow it here, as an install
+    # elsewhere would: the float path's edge_module must not depend on where the package is installed.
+    import torch.export._unlift as unlift
+
+    from nsx_cortex_m import export
+
+    monkeypatch.setattr(unlift, "_ok_to_generate_guards_fn", lambda: True)
+    torch.manual_seed(0)
+    result = export(FloatModel().eval(), (ramp_tensor(-2, 2, (1, 2, 8, 8)),), quantize_model=False)
+    assert [n.target for n in result.edge_module.graph.nodes if n.op == "call_module"] == []
+
+
 @pytest.mark.parametrize(
     ("dtype", "scalar_type", "tolerance"),
     [(torch.float32, "FLOAT", 1e-6), (torch.float16, "HALF", 1e-2), (torch.bfloat16, "BFLOAT16", 5e-2)],
