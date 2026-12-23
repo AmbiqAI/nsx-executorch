@@ -149,6 +149,17 @@ def test_cli_module_named_as_its_output_keeps_the_module(covered_pt2, tmp_path, 
     assert "removed" not in capsys.readouterr().err
 
 
+def test_cli_default_compiles_a_float_sequential_model(tmp_path, capsys):
+    # nn.Sequential names its input `input`, which a copy of the program renamed, and saving the copy failed:
+    # the default crashed on a model that compiles with --helia-aot off.
+    model = torch.nn.Sequential(torch.nn.Conv2d(4, 8, 3, padding=1), torch.nn.ReLU()).eval()
+    path = tmp_path / "sequential.pt2"
+    torch.export.save(torch.export.export(model, _inputs(), strict=True), path)
+    assert _compile(path, tmp_path, "--name", "net", "--calibrate", "random:4") == 0
+    assert (tmp_path / "out" / "net" / "nsx-module.yaml").is_file()
+    assert "covers the whole model" in capsys.readouterr().out
+
+
 def test_cli_default_delegates_a_mixed_model(mixed_pt2, tmp_path, capsys):
     assert _compile(mixed_pt2, tmp_path) == 0
     manifest = load_sidecar(tmp_path / "out" / "model.pte")
