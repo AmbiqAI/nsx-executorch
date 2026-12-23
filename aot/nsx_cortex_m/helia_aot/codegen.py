@@ -117,6 +117,10 @@ class HeliaAotOptions:
 #: Node metadata that records how a program was traced, not what it computes. PyTorch writes it differently on
 #: every export of the same model, so a saved program is only reproducible without it.
 _DEBUG_METADATA = ("from_node", "nn_module_stack", "stack_trace")
+#: Keys TorchDynamo adds to a node's ``custom`` metadata (``_torchdynamo_disable``, ``..._recursive``,
+#: ``..._method``) when it traces a disabled function. They mark how the program was traced, and only the first
+#: export in a process leaves them, so the same program would otherwise save to other bytes.
+_DYNAMO_CUSTOM_PREFIX = "_torchdynamo_disable"
 
 
 @dataclass(frozen=True)
@@ -149,7 +153,8 @@ def save_program(program, options: HeliaAotOptions) -> ProgramSource:
     identifies the program, not how to rebuild the modules: they are converted from the edge-dialect partitions,
     whose tensor and operator names come from the module paths this file leaves out.
 
-    The file, ``<prefix>_<digest>.pt2``, is the program without its debug metadata (``_DEBUG_METADATA``): the same
+    The file, ``<prefix>_<digest>.pt2``, is the program without its debug metadata (``_DEBUG_METADATA``, and
+    TorchDynamo's ``_torchdynamo_disable*`` marks in ``custom``): the same
     quantized program then always saves to the same bytes, so exporting a model again gives the same digest, file
     and module names, while a program that differs in any weight or operator gets another. It loads with
     ``torch.export.load()`` and converts like the original. With ``options.debug_program`` the program is saved
@@ -167,6 +172,9 @@ def save_program(program, options: HeliaAotOptions) -> ProgramSource:
     for node in reproducible.graph.nodes:
         for key in _DEBUG_METADATA:
             node.meta.pop(key, None)
+        custom = node.meta.get("custom")
+        if custom:
+            node.meta["custom"] = {k: v for k, v in custom.items() if not k.startswith(_DYNAMO_CUSTOM_PREFIX)}
     # Staged in a directory of its own, so exports into one output_dir do not overwrite each other's file, and
     # under a fixed name: the archive records its file's name, which is then part of the digest.
     with tempfile.TemporaryDirectory(prefix=f".{options.module_prefix}_", dir=out_dir) as staging_dir:

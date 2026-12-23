@@ -18,6 +18,7 @@
 # pointing at an ns-cmsis-nn >= 7.47.0 checkout (the bit-exact tests skip
 # otherwise).
 
+import copy
 import operator
 import os
 import re
@@ -516,6 +517,28 @@ def test_exporting_the_same_model_again_gives_the_same_program_file_and_modules(
     assert first_modules == again_modules
     other, other_modules = _export_into(tmp_path / "other", seed=1)  # other weights: another model
     assert other.name != first.name and other_modules != first_modules
+
+
+def test_tracing_marks_do_not_change_the_saved_program(tmp_path):
+    # The first export in a process can leave TorchDynamo's _torchdynamo_disable* marks in nodes' `custom`
+    # metadata (later ones don't), so one quantized program saved to other bytes, digest and module names.
+    from nsx_cortex_m.helia_aot.codegen import save_program
+
+    model, inputs = _seeded_conv(0)
+    program = _quantized(model, inputs)
+    opts = HeliaAotOptions(output_dir=tmp_path / "plain", platform="apollo4p_evb")
+    plain = save_program(program, opts)
+    marked = copy.deepcopy(program)
+    for node in marked.graph.nodes:
+        node.meta.setdefault("custom", {}).update(
+            _torchdynamo_disable=True, _torchdynamo_disable_recursive=True, _torchdynamo_disable_method="_ref")
+    again = save_program(marked, HeliaAotOptions(output_dir=tmp_path / "marked", platform="apollo4p_evb"))
+    assert again.path.name == plain.path.name and again.path.read_bytes() == plain.path.read_bytes()
+    # The caller's program keeps its metadata; what the quantizer recorded there stays in the saved program.
+    assert all(node.meta["custom"].get("_torchdynamo_disable") for node in marked.graph.nodes)
+    kept = [node.meta.get("custom") for node in torch.export.load(again.path).graph.nodes]
+    assert any(c and "_arm_annotation_info" in c for c in kept)
+    assert not any(c and any(k.startswith("_torchdynamo_disable") for k in c) for c in kept)
 
 
 def test_the_debug_program_keeps_the_metadata_the_saved_program_leaves_out(tmp_path):
